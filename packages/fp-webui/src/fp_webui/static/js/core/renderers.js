@@ -117,7 +117,13 @@ export function metaArgsHtml(ctx) {
   let html = '<div class="tool-args-label">参数:</div><div class="tool-args-meta">' + rows + '</div>';
   // 原始 JSON 折叠在下方：结构化视图不丢任何字节
   if (raw) {
-    html += '<details class="tool-args-raw"><summary>原始 JSON</summary>' +
+    // 与外层 tool-row 解耦：details 挂在行内，行身绑了 onclick=toggleToolRow，
+    // 点 summary 会冒泡上去把整行 collapsed 翻转——「展开原始 JSON」反手把行
+    // 折叠了（body overflow:hidden，JSON 也跟着看不见）。只在本元素上拦冒泡
+    // 并确保行保持展开；toggleToolRow 及行上其它点击行为一概不动。
+    html += '<details class="tool-args-raw" onclick="event.stopPropagation();' +
+      'var r=this.closest(\'.tool-row\');if(r)r.classList.remove(\'collapsed\')">' +
+      '<summary>原始 JSON</summary>' +
       '<pre class="tool-args-json">' + escaped(raw) + '</pre></details>';
   }
   return html;

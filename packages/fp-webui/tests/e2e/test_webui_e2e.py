@@ -342,6 +342,50 @@ def test_12_backend_driven_tool_meta(page, errlog):
     assert not errlog["pageerror"], f"元信息渲染出现 JS 报错: {errlog['pageerror']}"
 
 
+def test_12b_raw_json_click_decoupled_from_row(page, errlog):
+    """点「原始 JSON」只开合自己，不得翻转外层 tool-row 的折叠态（1/2 解耦）。
+
+    老 bug：details.tool-args-raw 挂在 tool-row 内，行身绑 onclick=toggleToolRow，
+    点 summary 冒泡上去把整行 collapsed 翻转——「展开原始 JSON」反手把行折叠了。
+    修法只动 1（details 自己拦冒泡 + 确保行展开），不碰 toggleToolRow。
+    """
+    try:
+        page.wait_for_function("() => window.__fp_test.toolMetaLoaded()", timeout=15000)
+    except Exception:
+        raise AssertionError("工具卡元信息未加载") from None
+    target = page.evaluate("""() => {
+        const T = window.__fp_test;
+        for (const n of T.toolCardNames()) {
+            const c = T.getToolCard(n);
+            if (c && Array.isArray(c.params) && c.params.length > 0) {
+                return {name: c.name, params: c.params.map(p => p.name)};
+            }
+        }
+        return null;
+    }""")
+    assert target, "缓存里没有任何带参数的工具"
+    args = {p: "v_" + p for p in target["params"][:2]}
+    _dispatch(page, {"type": "tool_call", "name": target["name"], "args": args, "tool_call_id": "e2e_rawdec_1"})
+    row = page.locator('.tool-row[data-tool-call-id="e2e_rawdec_1"]')
+    expect(row).to_be_visible()
+    # 运行中 = 展开态（起点）
+    assert "collapsed" not in (row.get_attribute("class") or ""), "运行中工具行应为展开态"
+
+    details = row.locator(".tool-args-raw")
+    expect(details).to_be_visible()
+    details.locator("summary").click()
+
+    # ① 1 自己展开了（details open）
+    expect(details).to_have_attribute("open", "")
+    # ② 2 的状态没被冒泡翻转：行仍展开（老 bug 此处会变成 collapsed）
+    assert "collapsed" not in (row.get_attribute("class") or ""), "点原始 JSON 把外层 tool-row 也折叠了（1/2 仍耦合）"
+    # ③ 2 的已有行为不受影响：点行头依旧能折叠
+    row.locator(".tool-row-head").click()
+    expect(row).to_have_class(re.compile(r"\bcollapsed\b"))
+
+    assert not errlog["pageerror"], f"点击原始 JSON 出现 JS 报错: {errlog['pageerror']}"
+
+
 # ── 12. #228 单连接不变式：CLOSING 窗口不得开第二条、不得谎报「已断开」 ──
 def test_13_no_parallel_socket_when_reconnecting(page, errlog, server):
     """历史 bug（用户实测：ws 连上 → 立刻断开 → 又连上）：
