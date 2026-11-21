@@ -564,7 +564,7 @@ def check(repo: Path, since: str | None) -> int:
     changed = _git_changed_files(repo, since)
 
     code_changes = [(s, f) for s, f in changed if f and not _is_doc(f)]
-    doc_changes = set(f for s, f in changed if f and _is_doc(f))
+    doc_changes = {f for _, f in changed if f and _is_doc(f)}
 
     # ── 常驻检查 1：生成物 ↔ 主文档 漂移 ──────────────────────────────
     drift, missing = _sync_status(repo)
@@ -649,7 +649,7 @@ def check(repo: Path, since: str | None) -> int:
         return 0
 
     # 未被任何规则覆盖的变更文件 → 提醒（不阻断，这是规则盲区不是滞后）
-    unmapped = [f for s, f in code_changes if not _is_mapped_code_file(f)]
+    unmapped = [f for _, f in code_changes if not _is_mapped_code_file(f)]
     if unmapped:
         print("⚠️  本次变更的代码文件未被任何文档规则覆盖（门禁对它们不设防）：")
         for f in unmapped:
