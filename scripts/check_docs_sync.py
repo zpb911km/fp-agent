@@ -454,6 +454,98 @@ def _scan_stray_docs(repo: Path) -> list[str]:
     return sorted(stray)
 
 
+# ── CHANGELOG 覆盖度召回（按类型分诊，提醒不阻断） ──────────────────
+# 为什么是「召回」而不是「一一配对」：CHANGELOG 遵循 Keep a Changelog，记的是
+# **用户可见**变化，不是 commit 流水账。一个 feature 可拆成多条、多条合成一条，
+# 描述措辞也与提交主语不同。故这里不做字面相等判定，只做两件事：
+#   1. 按 conventional-commit 类型窄化 —— 只对 feat:/fix: 这类**面向使用者**的提交召回，
+#      refactor/docs/ci/test/style/chore 一律不算缺口（否则把「不该进 changelog 的」逼成虚警）。
+#   2. 对落单的 feat/fix 列成清单供**人工逐条核对**（写 / 合并进既有条目 / 确认属内部改动而省），
+#      只提醒、永不阻断。
+_CHANGELOG_WORTHY = re.compile(r"^(feat|fix)(\(|!|:|$)")
+
+
+def _latest_release_tag(repo: Path) -> str | None:
+    """取最新语义化发布 tag（排除非 semver tag）。无任何 tag 返回 None。"""
+    r = subprocess.run(["git", "-C", str(repo), "tag", "--sort=-v:refname"], capture_output=True, text=True)
+    for t in r.stdout.splitlines():
+        t = t.strip()
+        if re.fullmatch(r"\d+\.\d+\.\d+", t):
+            return t
+    return None
+
+
+def _changelog_top_sections(repo: Path) -> str:
+    """CHANGELOG 顶部「最新发布段（含 Unreleased）」，作为覆盖度目标。
+
+    覆盖目标是文件头到第二个版本头之间的内容：发版对账时新版本段已写入、位于顶部，
+    日常开发时新提交进 [Unreleased]（也在顶部）——两个时刻都能被召回命中。
+    """
+    p = repo / "docs" / "CHANGELOG.md"
+    if not p.exists():
+        return ""
+    lines = p.read_text(encoding="utf-8").splitlines()
+    headers = [i for i, ln in enumerate(lines) if re.match(r"^## \[", ln)]
+    end = headers[1] if len(headers) >= 2 else len(lines)
+    return "\n".join(lines[:end])
+
+
+def _extract_changelog_keyword(subject: str) -> str | None:
+    """把 feat/fix 提交主语压成一个用于反查 changelog 的关键词（近似，不强求字面相等）。
+
+    规则：剥掉类型/scope/BREAKING，按常见分隔符取第一语义段，先取首个 CJK 连续段
+    （截 8 字防过短/过长），否则取首个标识符。找不到关键词的提交一律列候选让人类定夺。
+    """
+    s = re.sub(r"^[a-z]+(\([^)]*\))?!?:?\s*", "", subject)
+    s = re.split(r"——|—|-{2,}|[,，/:(（]", s)[0].strip()
+    m = re.search(r"([\u4e00-\u9fff]{2,})", s)
+    if m:
+        return m.group(1)[:16]
+    m = re.search(r"[A-Za-z_][A-Za-z0-9_]{2,}", s)
+    return m.group(0)[:20] if m else None
+
+
+def _kw_hit(keyword: str, low: str) -> bool:
+    """关键词是否命中 changelog（近似匹配，抗措辞差异）。
+
+    标识符 → 整串子串匹配。CJK → 任一**连续 4 字**出现在 changelog 即视为命中：
+    changelog 按人话重写，主语名词常被插词/改序（如提交「输入区移动端可用性」↔
+    条目「输入区三处移动端可用性」），4 字窗口比整串匹配稳健得多；代价是极短的
+    <4 字关键词退回整串匹配（过短、4 字窗口无辨识度）。
+    """
+    if not keyword:
+        return False
+    if keyword.isascii():
+        return keyword.lower() in low
+    return len(keyword) >= 4 and any(keyword[i : i + 4] in low for i in range(len(keyword) - 3))
+
+
+def _changelog_coverage_missing(repo: Path) -> list[str]:
+    """自最新发布 tag 起，feat:/fix: 提交里在 changelog 顶部无近似关键词命中的主题清单。"""
+    tag = _latest_release_tag(repo)
+    if not tag:
+        return []
+    r = subprocess.run(
+        ["git", "-C", str(repo), "log", f"{tag}..HEAD", "--format=%h|%s"], capture_output=True, text=True
+    )
+    top = _changelog_top_sections(repo)
+    if not top:
+        return []
+    low = top.lower()
+    missing: list[str] = []
+    for ln in r.stdout.splitlines():
+        ln = ln.strip()
+        if not ln:
+            continue
+        h, _, subj = ln.partition("|")
+        if not _CHANGELOG_WORTHY.match(subj):
+            continue
+        kw = _extract_changelog_keyword(subj)
+        if not kw or not _kw_hit(kw, low):
+            missing.append(f"{h}  {subj}")
+    return missing
+
+
 def _affected_docs(path: str, structural: bool) -> list[str]:
     """某个代码变更文件 → 受影响文档列表。
 
@@ -513,6 +605,23 @@ def check(repo: Path, since: str | None) -> int:
             print(f"    - {f}")
         print("    处理：归档进 docs/（推荐）／登记进 SYNC_PAIRS 或白名单／确认为过程产物删除。")
         print()
+
+    # ── 常驻检查 3：CHANGELOG 用户可见提交召回（提醒，永不阻断） ─────────
+    # 触发时机：本次提交动了 docs/CHANGELOG.md（发版对账 / 补 changelog 时）。
+    # 平时改代码不触发——普通 feat/fix 提交本就不该期望同步写好 changelog（随做随写/发版合并）。
+    if "docs/CHANGELOG.md" in doc_changes:
+        missing = _changelog_coverage_missing(repo)
+        if missing:
+            tag = _latest_release_tag(repo)
+            print(
+                f"🔄 CHANGELOG 召回提醒（自 tag {tag} 起，下列面向使用者的 "
+                "feat/fix 在 changelog 顶部无近似命中，需人工逐条核对，不阻断）："
+            )
+            for m in missing:
+                print(f"    - {m}")
+            print("    核对方式：每条判定『补 changelog 条目』／『合并进既有条目』／『仅内部改动可省』；")
+            print("    不回填也放行——这里是召回兜底，不是强一致门禁。")
+            print()
 
     # 反向提醒：文档变更 + 关联代码未同步变更（不阻断，文档允许先行编写/补充说明）
     reverse_hits: list[tuple[str, str]] = []
@@ -603,10 +712,29 @@ def main() -> int:
         "--sync", action="store_true", help="同步模式：把 docs/packages/*.md 生成到 packages/*/README.md"
     )
     parser.add_argument("--audit", action="store_true", help="审计模式：未覆盖代码文件 + 文档关联断裂 + 游离文档")
+    parser.add_argument(
+        "--changelog",
+        action="store_true",
+        help="CHANGELOG 覆盖度召回：列出发布区间内未在 changelog 顶部命中的 feat/fix 提交（提醒，不阻断）",
+    )
     args = parser.parse_args()
 
     if args.sync:
         return _sync_apply(Path(args.repo))
+
+    if args.changelog:
+        missing = _changelog_coverage_missing(Path(args.repo))
+        tag = _latest_release_tag(Path(args.repo))
+        if not missing:
+            print(
+                f"✅ 自 tag {tag} 起的 feat/fix 提交均已能在 changelog 顶部找到近似条目（或按内部改动省），无召回候选"
+            )
+            return 0
+        print(f"🔄 自 tag {tag} 起的下列 feat/fix 在 changelog 顶部无近似命中（人工逐条核对）：")
+        for m in missing:
+            print(f"    - {m}")
+        print("    判定：补条目 / 合并 / 确认内部改动可省，均为合理出口。")
+        return 0
 
     if args.audit:
         repo = Path(args.repo)

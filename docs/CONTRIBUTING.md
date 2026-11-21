@@ -345,6 +345,13 @@ echo "你是谁" | fp                   # 测试系统提示词
   确认它们被登记到 `DOC_RULES`，否则门禁对它们不设防），
   同时校验 `DOC_LINKS` 反向关联：文档登记的「源码真相」代码文件若已不存在
   （被重构/改名），会报链接断裂；并列出游离文档与生成物漂移。
+- **CHANGELOG 覆盖度召回**：`python scripts/check_docs_sync.py --changelog`
+  列出自最新发布 tag 起、**面向使用者的 feat:/fix:** 提交里在 changelog 顶部
+  （最新已发版段 / `[Unreleased]`）找不到近似命中的条目，供发版对账时人工逐条核对。
+  按类型分诊：`refactor/docs/ci/test/style/chore` **不计为缺口**（CHANGELOG 遵循
+  Keep a Changelog，只记用户可见变化，不是 commit 流水账）；keyword 是近似匹配、
+  抗措辞差异，命中判定只做**提醒**（打钩备查），不做强一致、永不阻断。
+  发版流程中（动手补 changelog 的那个提交）也会随 `docs sync check` 自动提示。
 
 代码变更文件与受影响文档的对应规则集中在 `scripts/check_docs_sync.py`
 的 `DOC_RULES`（命令/工具/钩子/核心/界面层/脚本各自关联到对应文档；
