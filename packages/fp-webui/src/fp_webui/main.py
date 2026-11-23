@@ -822,6 +822,10 @@ async def list_sessions() -> dict[str, Any]:
             # 用户手工改过名（meta.summary_locked）→ 前端据此预填输入框并提示
             # "已锁定"，否则预填自动摘要会让用户误以为那是自己起的名字。
             "summary_locked": bool(info.get("summary_locked")),
+            # 会话创建时的工作目录（meta.cwd，切会话会随之切换相对路径基准）。
+            # 前端在二级菜单首行展示，长路径不截断——这是"这条对话在哪个项目里"的唯一线索。
+            # 老会话（早期版本没记 cwd）→ 空串，前端据此不渲染该行（不造假数据）。
+            "cwd": info.get("cwd", ""),
             "kw": info.get("kw") or [],  # KL 管线预算好的区分性关键词，前端只读
             # token 消耗（卡片二级菜单一行）：摘要串由后端拼好，前端只插值。
             # 无用量（老会话只在退出时结算过 / 未调用过 LLM）→ None，前端不渲染该行。
@@ -848,6 +852,7 @@ async def search_sessions(q: str = "", limit: int = 30) -> dict[str, Any]:
             "kw": meta.get("kw") or [],
             "message_count": meta.get("message_count", 0),
             # 与 /api/sessions 同口径（同一张卡片两种来源，字段不许漂）
+            "cwd": meta.get("cwd", ""),
             "token_usage": _token_summary(meta.get("token_usage")),
             "created": meta.get("created", ""),  # 与 created 列表端点对齐，菜单 meta 层级用
             "updated": item.get("updated", ""),

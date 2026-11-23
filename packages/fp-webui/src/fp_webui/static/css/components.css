@@ -1448,7 +1448,7 @@ html[data-input-mode="touch"] .hint-busy:not([hidden]) { display: inline; }
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;              /* ⋯ 菜单独占第二行（flex-basis:100% 换行） */
+  flex-wrap: wrap;              /* 二级菜单独占第二行（flex-basis:100% 换行） */
   gap: 8px;
   padding: 12px 14px;
   min-height: 56px;
@@ -1521,28 +1521,16 @@ html[data-input-mode="touch"] .hint-busy:not([hidden]) { display: inline; }
   margin-top: 2px;
 }
 
-/* ── 会话卡片 ⋯ 二级菜单（主卡只留 summary+kw+⋯；日期/meta/操作收于此） ── */
-.session-more-btn {
-  flex: none;
-  background: none;
-  border: 1px solid transparent;
-  color: var(--text-dim);
-  font-size: 16px;
-  line-height: 1;
-  padding: 2px 7px;
-  cursor: pointer;
-  border-radius: 4px;
-  transition: color 0.1s, border-color 0.1s, background 0.1s;
-  align-self: flex-start;        /* 与 summary 首行对齐，不随卡片高度居中漂移 */
+/* ── 会话卡片二级菜单（主卡只留 summary+kw；日期/meta/操作收于此。
+   开合入口 = 卡身点击 / Enter / Space：原「⋯」小按钮已按需求删除，
+   故展开态的视觉回执必须由卡片自己给（边框 + 底色加强，强于 hover）。 ── */
+.session-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
-.session-more-btn:hover {
-  color: var(--text-primary);
+.session-item[aria-expanded="true"] {
   border-color: var(--accent);
-  background: var(--bg-hover);
-}
-.session-more-btn[aria-expanded="true"] {
-  color: var(--accent);
-  border-color: var(--accent);
+  background: var(--accent-soft);
 }
 .session-item-menu {
   flex-basis: 100%;              /* 借 flex-wrap: wrap 独占第二行 */
@@ -1581,6 +1569,20 @@ html[data-input-mode="touch"] .hint-busy:not([hidden]) { display: inline; }
   white-space: nowrap;
 }
 .sim-l { flex: none; margin-left: auto; font-size: 10px; opacity: 0.6; letter-spacing: 0.04em; }
+/* pwd 行（会话工作目录）：全 meta 里唯一**不可省略**的一行——路径必须完整可见，
+   所以覆盖 .sim-v 的 nowrap/ellipsis，允许任意位置折行（长路径无空格，
+   anywhere/break-all 才能断）。标签在首行右端，值占满剩余宽度并向下延伸。 */
+.sim-row-pwd { align-items: flex-start; }
+.sim-row-pwd .sim-v {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  line-height: 1.45;
+}
 .session-item-badge {
   align-self: flex-start;
   font-family: var(--font-mono);

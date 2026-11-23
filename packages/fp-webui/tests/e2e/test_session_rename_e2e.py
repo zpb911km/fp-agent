@@ -140,7 +140,7 @@ def test_rename_session_inline_then_revert(server, page):
         assert card.get_attribute("data-locked") in ("", None), "新建会话不应带锁定标记"
 
         # ① 进入编辑：菜单 → ✎
-        card.locator(".session-more-btn").click()
+        card.click()  # 卡身开合二级菜单（⋯ 按钮已删除）
         card.locator(".session-rename-btn").click()
         inp = card.locator(".session-rename-input")
         expect(inp).to_be_visible()
@@ -162,7 +162,7 @@ def test_rename_session_inline_then_revert(server, page):
         assert row["summary_locked"] is True
 
         # ④ 再编辑：锁定的会话应预填当前名字（便于微调）
-        card.locator(".session-more-btn").click()
+        card.click()  # 卡身开合二级菜单（⋯ 按钮已删除）
         card.locator(".session-rename-btn").click()
         inp = card.locator(".session-rename-input")
         expect(inp).to_be_visible()
@@ -190,7 +190,7 @@ def test_rename_esc_cancels_without_touching_backend(server, page):
         card = page.locator(f'.session-item[data-sid="{sid}"]')
         expect(card).to_be_visible(timeout=15000)
 
-        card.locator(".session-more-btn").click()
+        card.click()  # 卡身开合二级菜单（⋯ 按钮已删除）
         card.locator(".session-rename-btn").click()
         inp = card.locator(".session-rename-input")
         expect(inp).to_be_visible()

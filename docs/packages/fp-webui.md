@@ -59,6 +59,8 @@ fp-webui --reload             # 开发用：uvicorn 热重载
   清屏时 `detachStreamDom` 只摘 DOM 保留累积文本。重拉不受 `processing` 阻断，并带请求代次。
 - **会话侧栏** — 常驻左侧，`☰` 折叠；搜索、切换、删除、清空、重算关键词（kw），
   并可对历史消息做内容检索（返回真实文件行号）。空跑会话被后端过滤，不占列表。
+  卡片交互：**点卡身开合二级菜单**（原 `⋯` 小按钮已删）、切会话走菜单里显式的
+  `↗ 打开会话`（点卡身不再隐式切换），菜单 meta 首行是会话 `pwd`（长路径折行不省略）。
 - **文件中枢** — 双向哑管道：上传落 `fp_inbox/`（原名、撞名覆盖），agent 产物放
   `fp_outbox/`；消息里的 `[filehub:inbox/<name>]` / `[filehub:outbox/<name>]` 由 Markdown
   渲染器识别为下载链接（带 `Authorization` 头上传下载，token 不进 URL），404 就地转失效态。
@@ -83,7 +85,7 @@ REST 走 `Authorization: Bearer <token>`（`/api/auth`、`/api/health` 白名单
 |------|------|
 | `POST /api/auth` · `GET /api/health` | 登录校验 · 健康与运行时快照 |
 | `POST /api/chat` | 非流式一次性发送（流式请用 WS） |
-| `GET /api/sessions` · `GET /api/sessions/search` | 会话列表（含摘要/kw/是否有内容/token 明细 `token_usage.rows`；两端点字段必须同口径——同一张卡片两种来源） · 按正文检索 |
+| `GET /api/sessions` · `GET /api/sessions/search` | 会话列表（含摘要/kw/是否有内容/会话 `cwd`/token 明细 `token_usage.rows`；两端点字段必须同口径——同一张卡片两种来源） · 按正文检索 |
 | `POST /api/sessions` · `DELETE /api/sessions/{sid}` | 新建并切换 · 删除（不能删当前会话） |
 | `GET /api/sessions/{sid}/messages` · `POST /api/sessions/{sid}/search` | 读全文 · 按内容片段搜消息（返回文件行号） |
 | `POST /api/sessions/{sid}/switch` · `POST /api/sessions/clear` | 切换 · 清空当前会话 |

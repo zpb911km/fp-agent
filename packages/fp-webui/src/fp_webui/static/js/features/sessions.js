@@ -103,7 +103,7 @@ function renderSessionItem(s, withSnippets) {
         escapeHtml(sn.text) + '</div>';
     });
   }
-  /* 主卡只留 summary + kw + ⋯（验收⑥）；日期/meta/操作全收二级菜单。
+  /* 主卡只留 summary + kw（验收⑥）；日期/meta/操作全收二级菜单，点卡身展开。
      搜索片段(snippets)留主卡：它是命中确认信息，收进菜单会让搜索失去
      「为何命中」的即时反馈（取舍已写入报告）。
      菜单 meta 分层（打磨②）：日期(创建/更新) → 消息数 → token 明细 → kw 全量，
@@ -118,6 +118,14 @@ function renderSessionItem(s, withSnippets) {
       '<span class="sim-l">' + escapeHtml(label) + '</span></div>';
   }
   var metaRows = '';
+  /* pwd（会话创建时的工作目录）放首行：它是「这条对话在哪个项目里」的定位信息，
+     也是 meta 里唯一不设长度上限的一行——路径必须完整可见（不截断、不省略），
+     故走 .sim-row-pwd 变体：值允许任意位置折行（见 components.css）。 */
+  if (s.cwd) {
+    metaRows += '<div class="sim-row sim-row-pwd"><span class="sim-k">📁</span>' +
+      '<span class="sim-v">' + escapeHtml(s.cwd) + '</span>' +
+      '<span class="sim-l">pwd</span></div>';
+  }
   if (s.created) metaRows += metaRow('📅', String(s.created).slice(0, 16), '创建');
   if (s.updated) metaRows += metaRow('🕐', String(s.updated).slice(0, 16), '更新');
   metaRows += metaRow('💬', String(msgCount), '条消息');
@@ -131,21 +139,24 @@ function renderSessionItem(s, withSnippets) {
     metaRows += metaRow('🪙', tk.short, 'tokens', tk.detail);
   }
   if (kwAll) metaRows += metaRow('🏷', kwAll, '关键词');
+  /* 卡片本体即菜单开合开关（role/tabindex + aria-expanded 声明在卡上）：
+     原 ⋯ 小按钮已删除，展开/收起全部落在点卡身（点击 / Enter / Space）。 */
   return '<div class="session-item' + (isCurrent ? ' current' : '') + '" data-sid="' + s.id + '"' +
-      ' data-locked="' + (s.summary_locked ? '1' : '') + '">' +
+      ' data-locked="' + (s.summary_locked ? '1' : '') + '"' +
+      ' tabindex="0" aria-expanded="false" aria-haspopup="true"' +
+      ' title="点击展开/收起会话详情">' +
     '<div class="session-item-info">' +
       '<div class="session-item-summary">' + escapeHtml(summary) + '</div>' +
       (kw ? '<div class="session-item-kw">' + escapeHtml(kw) + '</div>' : '') +
       snippets +
     '</div>' +
-    '<button class="session-more-btn" title="更多操作" aria-label="更多操作"' +
-      ' aria-expanded="false" aria-haspopup="true">⋯</button>' +
     '<div class="session-item-menu" hidden>' +
       (isCurrent ? '<span class="session-item-badge">当前</span>' : '') +
       '<div class="session-item-meta">' + metaRows + '</div>' +
       '<div class="session-item-actions">' +
-        '<button class="session-load-btn">' +
-          (isCurrent ? '✓ 当前' : '切换到') +
+        '<button class="session-load-btn"' +
+          (isCurrent ? ' title="这是当前会话"' : ' title="切换到这个会话（原「点卡片即切换」的显式化）"') + '>' +
+          (isCurrent ? '✓ 当前' : '↗ 打开会话') +
         '</button>' +
         '<button class="session-rename-btn" title="重命名会话（改名后不会被自动摘要覆盖）"' +
           ' aria-label="重命名会话">✎ 重命名</button>' +
@@ -272,9 +283,8 @@ function beginRename(item, btn) {
 
   // 收起该卡菜单：编辑态让 input 独占视线（菜单展开时卡片很高，易错位）
   var menu = item.querySelector('.session-item-menu');
-  var more = item.querySelector('.session-more-btn');
   if (menu) menu.hidden = true;
-  if (more) more.setAttribute('aria-expanded', 'false');
+  item.setAttribute('aria-expanded', 'false');
 
   var input = document.createElement('input');
   input.type = 'text';
@@ -486,30 +496,31 @@ function deleteSession(sid, btnEl) {
 /* ── 列表项动作：事件委托（原内联 onclick 在全局作用域求值，
    ESM 化后 switchSession/deleteSession 不再是 window 符号 → 点击即
    ReferenceError。改为容器委托：容器静态存在于 index.html，
-   innerHTML 重绘（列表/搜索）不掉监听；单 handler 内先判按钮再判整卡，
-   等价原 stopPropagation 的防双触发语义。⋯ 菜单：点 ⋯ 仅开合菜单、
-   点菜单内 meta 区不切换会话，点「切换/删除」走各自动作。）── */
-document.getElementById('sessionsList').addEventListener('click', function (e) {
-  var more = e.target.closest('.session-more-btn');
-  if (more) {
-    var menu = more.parentElement.querySelector('.session-item-menu');
-    if (menu) {
-      var open = menu.hidden;
-      // 同列表只允许一个菜单展开（与 DeepSeek 一致，避免堆叠挤压）；
-      // 被收起的菜单同步复位其按钮 aria-expanded
-      more.closest('#sessionsList')
-        .querySelectorAll('.session-item-menu:not([hidden])')
-        .forEach(function(m) {
-          m.hidden = true;
-          var b = m.parentElement.querySelector('.session-more-btn');
-          if (b) b.setAttribute('aria-expanded', 'false');
-        });
-      menu.hidden = !open;
-      more.setAttribute('aria-expanded', String(open));
-    }
-    return;
+   innerHTML 重绘（列表/搜索）不掉监听；单 handler 内**先判内部按钮、
+   最后才判卡身**，等价原 stopPropagation 的防双触发语义。
+   开合入口：「⋯」小按钮已删，改由卡身点击 / Enter / Space 开合；
+   切换会话不再由点卡隐式触发，改由菜单里「↗ 打开会话」显式执行。── */
+
+/** 开合一张卡的二级菜单（同列表只允许一张展开，避免堆叠挤压）。 */
+function toggleSessionMenu(item) {
+  var menu = item.querySelector('.session-item-menu');
+  if (!menu) return;
+  var open = menu.hidden;
+  var list = item.closest('#sessionsList');
+  if (list) {
+    // 被收起的那张卡同步复位自己的 aria-expanded（开合状态只有卡身一个来源）
+    list.querySelectorAll('.session-item-menu:not([hidden])').forEach(function(m) {
+      m.hidden = true;
+      var owner = m.closest('.session-item');
+      if (owner) owner.setAttribute('aria-expanded', 'false');
+    });
   }
-  // 重命名编辑态：点 input 本身不许触发「点卡切换会话」
+  menu.hidden = !open;
+  item.setAttribute('aria-expanded', String(open));
+}
+
+document.getElementById('sessionsList').addEventListener('click', function (e) {
+  // 重命名编辑态：点 input 本身不许触发卡身开合
   if (e.target.closest('.session-rename-input')) return;
   var del = e.target.closest('.session-del-btn');
   if (del) { deleteSession(del.closest('.session-item').dataset.sid, del); return; }
@@ -519,7 +530,18 @@ document.getElementById('sessionsList').addEventListener('click', function (e) {
   if (kwb) { recomputeKw(kwb.closest('.session-item').dataset.sid, kwb); return; }
   var load = e.target.closest('.session-load-btn');
   if (load) { switchSession(load.closest('.session-item').dataset.sid); return; }
-  if (e.target.closest('.session-item-menu')) return;   // 菜单空白/meta 区：不触发切换
+  if (e.target.closest('.session-item-menu')) return;   // 菜单空白/meta 区：不收起、不切会话
   var item = e.target.closest('.session-item');
-  if (item && item.dataset.sid) switchSession(item.dataset.sid);
+  if (item && item.dataset.sid) toggleSessionMenu(item);
+});
+
+/* 键盘等价：卡片可聚焦（tabindex="0"），Enter / Space 开合菜单
+   （Space 必须 preventDefault，否则滚屏）。 */
+document.getElementById('sessionsList').addEventListener('keydown', function (e) {
+  if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Spacebar') return;
+  if (e.target.closest('button, input, textarea')) return;   // 内部控件保留自己的键位语义
+  var item = e.target.closest('.session-item');
+  if (!item || !item.dataset.sid) return;
+  e.preventDefault();
+  toggleSessionMenu(item);
 });

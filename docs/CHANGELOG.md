@@ -3,6 +3,12 @@
 本项目遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/) 和 [Keep a Changelog](https://keepachangelog.com/) 规范。
 
 
+## [Unreleased]
+
+### Changed
+
+- **会话卡片交互重排：删 `⋯` 小按钮 → 点卡身开合 → 切换变成显式按钮 + pwd 行**（`features/sessions.js`、`components.css`、`main.py`）: 三件事其实是同一个问题的三面——原来「点卡片」既开不了菜单也不说明会切会话，而真正的开合入口是一个 23×21 的 `⋯`，手机上难按；菜单里又同时藏着「切换」和元信息。现在：①`⋯` 按钮整体删除（模板 / CSS / 事件三分支全清），开合入口只剩**卡身**（点击 / `Enter` / `Space`，`Space` 已 `preventDefault` 防滚屏），展开态由卡片自身边框+底色回执（`[aria-expanded="true"]`），同列表仍只允许一张展开；②**点卡身不再切换会话**——原来「点一下卡片就跳过去」是隐式动作，误触率高且与开合冲突，改由菜单里 `↗ 打开会话`（复用原 `切换到` 那颗 `session-load-btn`，文案与 tooltip 一并改写，当前会话仍显示 `✓ 当前`）显式执行；③菜单 meta 首行新增 **pwd 行**（`📁 <meta.cwd> pwd`）：它是「这条对话在哪个项目里」的唯一线索，也是 meta 里唯一**不设长度上限**的一行——`.sim-row-pwd` 覆盖 `.sim-v` 的 `nowrap`/`ellipsis`，长路径任意位置折行、不截断不省略；老会话没记 `cwd` 则该行不渲染。后端 `/api/sessions` 与 `/api/sessions/search` 同步透传 `cwd`（两端点字段必须同口径）。防回归：新增 `test_session_card_menu_e2e.py`（DOM 无 `⋯` / 点卡身不切会话 / 打开按钮真切换 / pwd 行 `getComputedStyle` 钉死）与 `test_session_cwd_api.py`（两端点 cwd 透传），`test_session_rename_e2e.py` 的入口改点卡身。
+
 ## [0.2.3] — 2026-11-21
 
 ### Added
