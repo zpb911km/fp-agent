@@ -5,9 +5,11 @@
 
 import { setToken } from '../core/http.js';
 import { initApp } from './bootstrap.js';
+import { stopHealthPoll } from './healthpoll.js';
 
 // ── 登录 ──
 export function showLogin() {
+  stopHealthPoll();   // 遮罩亮起 = 没有可信徽章值可更新，先停表（登录成功由 initApp 重启）
   document.getElementById('authOverlay').style.display = 'flex';
   document.getElementById('authInput').value = '';
   document.getElementById('authError').classList.remove('show');

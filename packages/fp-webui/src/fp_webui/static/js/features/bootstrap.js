@@ -8,6 +8,7 @@ import { applyTheme, applyHalo } from './appearance.js';
 import { connectWebSocket } from './ws.js';
 import { fetchToolMeta, toolCardCount } from '../core/toolmeta.js';
 import { LoadingState } from '../core/spinner.js';
+import { startHealthPoll } from './healthpoll.js';
 
 // ── 初始化与登录流程 ──
 
@@ -23,6 +24,9 @@ export function initApp() {
     ? window.isHaloEnabled()
     : (localStorage.getItem('webui_halo') === 'on'));
   connectWebSocket();
+  // 模型徽章改 5s 轮询（用户报「不实时」）：onopen 快照 / reload_done 只覆盖
+  // 有事件的时刻，模型经别的路径变化时徽章会停在旧值 —— 见 healthpoll.js 文件头。
+  startHealthPoll();
   // 场景③收口：首屏启动占位到 app 可交互（启动装配完成）即结束，
   // 不依赖 ws 连通（ws 挂掉时整页仍可用）；onopen 的 hidePage 为幂等兜底。
   // 返工①：hidePage 撤占位前先给主区接力行内占位——否则 hidePage→connected→

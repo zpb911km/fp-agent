@@ -2,7 +2,7 @@
    FP WebUI — 指认式报障界面（diagui）
 
    四个入口，**两端都算数**（不是"移动端专用"）：
-     · 移动端：长按状态栏 600ms
+     · 移动端：长按屏幕右下角热区 600ms（`.fp-diag-handle`，见 bindHandlePress）
      · 桌面：Ctrl+Shift+B
      · 桌面快捷：Alt+点击 目标元素（不进模式，直接记）
      · 事故自动：抛异常 / 断线 → 立刻上闸（不等任何手势），
@@ -70,6 +70,13 @@ function ensureStyle() {
     '.fp-diag-mask{position:fixed;inset:0;z-index:9998;cursor:crosshair;',
     'touch-action:none;-webkit-user-select:none;user-select:none;',
     '-webkit-touch-callout:none;background:rgba(0,0,0,.10)}',
+    /* 入口热区：完美不可见（opacity:0）但参与命中测试。层级夹在中间——
+       抽屉(120)/scrim(110) 之上（任何 UI 状态都能按到），mask(9998) 之下
+       （进模式后被遮住，不与指认抢事件）。 */
+    '.fp-diag-handle{position:fixed;right:0;bottom:0;width:16px;height:16px;',
+    'z-index:9997;opacity:0;background:#4da3ff;cursor:crosshair;',
+    'touch-action:none;-webkit-user-select:none;user-select:none;',
+    '-webkit-touch-callout:none}',
     '.fp-diag-hl{position:fixed;z-index:9999;pointer-events:none;',
     'border:2px dashed #4da3ff;border-radius:4px;background:rgba(77,163,255,.10);',
     'box-sizing:border-box}',
@@ -133,7 +140,7 @@ function el(tag, cls) {
 
 function isUi(node) {
   return !!(node && node.closest &&
-    node.closest('.fp-diag-bar, .fp-diag-toast, .fp-diag-pill'));
+    node.closest('.fp-diag-bar, .fp-diag-toast, .fp-diag-pill, .fp-diag-handle'));
 }
 
 /* 设备是否具备 hover。只用来定初始提示文案的措辞（"点一下" vs "点一下选中"），
@@ -565,37 +572,63 @@ function toast(msg, bad) {
 
 /* ── 入口 ──────────────────────────────────────────────── */
 
-/** 长按状态栏：移动端主入口（不依赖任何权限，也不撞系统菜单） */
-function bindLongPress() {
-  var sb = document.querySelector('.status-bar') || document.getElementById('connectionStatus');
-  if (!sb) { setTimeout(bindLongPress, 600); return; }
-  var timer = null, sx = 0, sy = 0, spec = false;
+/* ── 入口：长按右下角热区（移动端主入口）────────────────────
+   为什么不再绑状态栏：① 它是 20px 高的细条，手指按不准；② 更要命的是窄屏
+   抽屉展开时，整条状态栏被 scrim(110)/抽屉(120) 盖死——而"想报的那个状态"
+   很可能正是抽屉打开着的这一屏，入口却恰好在这个状态下不存在。
+
+   而且现存 UI 里找不到可替代的元素：抽屉展开时可点集合 = {抽屉 ∪ scrim}，
+   抽屉收起时 scrim 是 display:none，两个集合**交集为空**——没有任何现有
+   组件在"任何状态"都可达。所以入口由 diag 自己提供：一个 16×16 的纯热区
+   钉在屏幕右下角。三条性质是它成立的理由：
+     · position:fixed + z-index 9997 → 恒在抽屉/scrim 之上（任何状态都按得到），
+       恒在 mask(9998) 之下（进模式后被盖住，不与指认抢事件）
+     · 落点在状态栏右端的空白处，不压任何常态控件（`#buildHint`「前端已更新」
+       显示时会被吃掉最右 16px——极低频，且它只是提示，可接受）
+     · 没有任何业务语义：短按什么都不做，误碰的代价只是一次静默 freeze/unfreeze
+   顺带解决"状态栏 20px 太难按"——右下角是大拇指的自然落点。 */
+var HANDLE_ID = 'fp-diag-handle';
+
+function ensureHandle() {
+  var h = document.getElementById(HANDLE_ID);
+  if (h) return h;
+  h = el('div', 'fp-diag-handle');
+  h.id = HANDLE_ID;
+  h.setAttribute('aria-hidden', 'true');
+  document.body.appendChild(h);
+  return h;
+}
+
+function bindHandlePress() {
+  var h = ensureHandle();
+  var timer = null, sx = 0, sy = 0, spec = false, pid = null;
 
   /* 投机冻结：手指按下就冻，不等阈值。
-     这样"坏掉的那一屏"从**你决定要报的那一刻**就停住了——不存在
-     "长按 1.5 秒里 bug 已经刷走"的赛跑。若这只是个普通点击（600ms 内
-     松手/移动），静默回滚：解冻并补放暂存帧，用户完全感知不到。
-     代价：点击状态栏会多一次 freeze/unfreeze（quiet，不写时间轴）。 */
-  sb.addEventListener('pointerdown', function (e) {
+     这样"坏掉的那一屏"从**你决定要报的那一刻**就停住了——不存在"长按这
+     600ms 里 bug 已经刷走"的赛跑。若只是个普通点按，静默回滚：解冻并补放
+     暂存帧，用户完全感知不到，时间轴也不留噪声。 */
+  h.addEventListener('pointerdown', function (e) {
     if (_on) return;
+    pid = e.pointerId;
     sx = e.clientX; sy = e.clientY;
+    // 捕获指针：滑出这 16px 也要收到 move/up，否则长按会"丢了尾巴"
+    if (h.setPointerCapture) { try { h.setPointerCapture(e.pointerId); } catch (err) {} }
     if (!frozen()) { enterFreeze(true); spec = true; }
     if (timer) clearTimeout(timer);
-    timer = setTimeout(function () { timer = null; spec = false; enter(); }, LONG_PRESS);
+    timer = setTimeout(function () { timer = null; spec = false; pid = null; enter(); }, LONG_PRESS);
   });
-  function cancel() {
+  function cancel(e) {
+    if (pid !== null && e && e.pointerId !== undefined && e.pointerId !== pid) return;
+    pid = null;
     if (timer) { clearTimeout(timer); timer = null; }
     if (spec) { spec = false; exitFreeze(true); }   // 静默回滚，帧不丢
   }
-  sb.addEventListener('pointerup', cancel);
-  sb.addEventListener('pointercancel', cancel);
-  sb.addEventListener('pointermove', function (e) {
-    if (timer && (Math.abs(e.clientX - sx) > 10 || Math.abs(e.clientY - sy) > 10)) cancel();
+  h.addEventListener('pointerup', cancel);
+  h.addEventListener('pointercancel', cancel);
+  h.addEventListener('pointermove', function (e) {
+    if (e.pointerId !== pid) return;
+    if (timer && (Math.abs(e.clientX - sx) > 10 || Math.abs(e.clientY - sy) > 10)) cancel(e);
   });
-  // 触屏右键菜单会打断长按：状态栏上禁掉文本选择与呼唤
-  sb.style.webkitUserSelect = 'none';
-  sb.style.userSelect = 'none';
-  sb.style.webkitTouchCallout = 'none';
 }
 
 /* ── 事故自动闸门的小条 ────────────────────────────────────
@@ -654,7 +687,8 @@ function bindAltClick() {
 }
 
 export function init() {
-  bindLongPress();
+  ensureStyle();          // 热区要在 init 就位：样式若等到 enter() 才注入，热区会是个裸 div
+  bindHandlePress();
   bindAltClick();
   onAutoLatch(function (phase) {
     if (phase === 'latched') showPill(autoReason());

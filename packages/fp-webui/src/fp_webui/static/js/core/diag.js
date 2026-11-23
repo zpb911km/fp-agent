@@ -205,7 +205,7 @@ export function stashCount() { return _stash.length; }
 export function enterFreeze(quiet) {
   if (_frozen) {
     /* 已经冻着了（投机冻结 / 事故自动上闸），这次是"正式"进模式 → 补记一条。
-       真实报告的教训：长按状态栏是 quiet 冻结，随后 enter() 的非 quiet 冻结
+       真实报告的教训：长按入口是 quiet 冻结，随后 enter() 的非 quiet 冻结
        因已冻直接 return，于是时间轴上冻结起点是一片空白——最后一条记录停在
        -24.8s，读报告的人会以为页面自己静默了半分钟，而不是"用户在这里进了
        指认模式"。_freezeLogged 保证只补一次，不产生重复 F。 */
@@ -481,7 +481,8 @@ function watchInput() {
     if (!t || t.nodeType !== 1) return;
     // 跳过诊断层自己的点击：指认那一下会命中遮罩，记成 "click body" 会让我
     // 误判「用户点了背景」，而它其实是指认动作本身（另有 M 记录标记）。
-    if (t.closest && t.closest('.fp-diag-mask, .fp-diag-bar, .fp-diag-toast')) return;
+    // 热区同理：它是入口，不是用户对界面的操作。
+    if (t.closest && t.closest('.fp-diag-mask, .fp-diag-bar, .fp-diag-toast, .fp-diag-handle')) return;
     push('U', 'click', selector(t));
   }, true);
   document.addEventListener('visibilitychange', function () {

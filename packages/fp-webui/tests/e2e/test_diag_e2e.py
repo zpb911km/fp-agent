@@ -40,14 +40,43 @@ PROBE = """() => {
 }"""
 
 
-def _long_press(page, ms: int) -> None:
-    """在状态栏上按住 ms 毫秒再松手——真机长按路径（同一 pointer 序列）。"""
-    box = page.locator(".status-bar").bounding_box()
-    assert box, "状态栏不在视口内，长按入口无法命中"
-    page.mouse.move(box["x"] + 24, box["y"] + box["height"] / 2)
+def _probe(page):
+    """挂一张探针卡片并返回可点中心；探针被重渲染抹掉时重挂。
+
+    探针是挂在活容器里的临时节点，历史渲染/整轮重绘会把它清掉——那时坐标点
+    落到了容器外面（宽屏左侧是常驻侧边栏），报错会变成"归属映射错"的假象。
+    """
+    hit = None
+    for _ in range(3):
+        pos = page.evaluate(PROBE)
+        hit = page.evaluate(
+            "([x, y]) => { const e = document.elementFromPoint(x, y); return e && (e.id || e.className); }",
+            [pos["x"], pos["y"]],
+        )
+        if hit == "diagProbe":
+            return pos
+        page.wait_for_timeout(150)
+    raise AssertionError(f"探针卡片没落在可点位置（命中 {hit!r}）")
+
+
+def _handle_center(page) -> tuple[float, float]:
+    """右下角入口热区的中心点（16×16，`opacity:0` 的纯热区）。"""
+    box = page.locator("#fp-diag-handle").bounding_box()
+    assert box, "入口热区 #fp-diag-handle 不在视口内，长按入口无法命中"
+    return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+
+
+def _long_press_at(page, x: float, y: float, ms: int) -> None:
+    page.mouse.move(x, y)
     page.mouse.down()
     page.wait_for_timeout(ms)
     page.mouse.up()
+
+
+def _long_press(page, ms: int) -> None:
+    """在右下角热区上按住 ms 毫秒再松手——真机长按路径（同一 pointer 序列）。"""
+    x, y = _handle_center(page)
+    _long_press_at(page, x, y, ms)
 
 
 def _inbox_json(server, name: str) -> dict:
@@ -88,7 +117,7 @@ def test_long_press_freezes_without_false_commit(page):
 
 def test_pick_lands_json_in_filehub(page, server):
     """指认一个不报错的元素 → json 落 inbox → 自动进待发标记。"""
-    pos = page.evaluate(PROBE)
+    pos = _probe(page)
     page.wait_for_function("() => window.__fp_diag && window.__fp_diag.ring().length > 0")
 
     _long_press(page, 1700)
@@ -127,6 +156,8 @@ def test_diag_can_be_disabled(page, server):
     page.wait_for_timeout(600)
     assert page.evaluate("() => typeof window.__fp_diag") == "undefined"
     expect(page.locator(".status-bar")).to_be_visible()
+    # 关闭后连入口热区都不建：不留一个"点了没反应"的 16px 盲区
+    assert page.locator("#fp-diag-handle").count() == 0
 
 
 # ── 两个被质疑过的点，各钉一条 ────────────────────────────────────────
@@ -138,9 +169,8 @@ def test_diag_can_be_disabled(page, server):
 def test_freeze_starts_on_pointerdown(page):
     """按下即冻：120ms 时（远小于 600ms 阈值）就该是冻结态。"""
     page.wait_for_function("() => window.__fp_diag")
-    box = page.locator(".status-bar").bounding_box()
-    assert box
-    page.mouse.move(box["x"] + 24, box["y"] + box["height"] / 2)
+    x, y = _handle_center(page)
+    page.mouse.move(x, y)
     page.mouse.down()
     page.wait_for_timeout(120)
     assert page.evaluate("() => window.__fp_diag.frozen()") is True, "按下 120ms 还没冻——又回到「和 bug 赛跑」了"
@@ -149,14 +179,71 @@ def test_freeze_starts_on_pointerdown(page):
     page.wait_for_timeout(100)
     assert page.evaluate("() => window.__fp_diag.frozen()") is False
     assert page.evaluate("() => window.__fp_diag.stashCount()") == 0, "回滚没把暂存帧放回去"
-    # 静默回滚不留痕：普通点击状态栏不该在时间轴里留下 F 记录
+    # 静默回滚不留痕：普通点按不该在时间轴里留下 F 记录
     fs = page.evaluate("() => window.__fp_diag.ring().filter(e => e[1] === 'F').length")
-    assert fs == 0, f"普通点击污染时间轴（{fs} 条 freeze 记录）"
+    assert fs == 0, f"普通点按污染时间轴（{fs} 条 freeze 记录）"
+
+
+def test_trigger_reachable_while_drawer_is_open(page):
+    """窄屏抽屉展开时入口仍可点——这是把触发点从状态栏挪到右下角热区的全部理由。
+
+    回归：原来绑在 `.status-bar` 上，而窄屏抽屉是 `fixed; z-index:120` + 全屏
+    scrim(110)，整条状态栏被盖死；而「抽屉开着的这一屏」很可能正是要报的状态。
+    现存 UI 里没有任何元素两个状态都可达（抽屉开 = {抽屉 ∪ scrim}，抽屉关时
+    scrim 是 display:none，交集为空），所以入口由 diag 自带。
+    """
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_function("() => window.__fp_diag")
+    page.click("#sidebarToggle")
+    expect(page.locator(".sidebar.open")).to_have_count(1)
+    expect(page.locator("#sidebarScrim")).to_be_visible()
+
+    x, y = _handle_center(page)
+    hit = page.evaluate(
+        "([x, y]) => { const e = document.elementFromPoint(x, y); return e && (e.id || e.className); }",
+        [x, y],
+    )
+    assert hit == "fp-diag-handle", f"抽屉展开时热区被盖住了，命中 {hit!r}"
+
+    _long_press_at(page, x, y, 900)
+    expect(page.locator(".fp-diag-mask")).to_have_count(1)
+    assert page.evaluate("() => window.__fp_diag.frozen()") is True
+    # 抽屉必须保持打开：要报的就是这一屏，抽走它等于把证据抽走
+    expect(page.locator(".sidebar.open")).to_have_count(1)
+
+    page.locator(".fp-diag-bar button.x").click()  # 不用 Esc：Esc 是全局「关抽屉」快捷键
+    expect(page.locator(".fp-diag-mask")).to_have_count(0)
+    expect(page.locator(".sidebar.open")).to_have_count(1), "退出模式把抽屉也带走了"
+
+
+def test_handle_tap_is_inert(page):
+    """热区短按什么都不做：不切抽屉、不进模式、不留噪声。
+
+    它是 debug 入口、没有任何业务语义，所以误碰代价必须为零——否则「每屏都
+    可达」就成了新的误触源。哨兵放在抽屉上：热区在 scrim 之上，短按若漏到
+    scrim 就会把抽屉关掉。
+    """
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_function("() => window.__fp_diag")
+    page.click("#sidebarToggle")
+    expect(page.locator(".sidebar.open")).to_have_count(1)
+
+    x, y = _handle_center(page)
+    page.mouse.click(x, y)
+    page.wait_for_timeout(200)
+
+    assert page.evaluate("() => window.__fp_diag.frozen()") is False
+    assert page.locator(".fp-diag-mask").count() == 0
+    expect(page.locator(".sidebar.open")).to_have_count(1), "短按热区把抽屉捎带关掉了"
+    fs = page.evaluate("() => window.__fp_diag.ring().filter(e => e[1] === 'F').length")
+    assert fs == 0, f"短按热区污染了时间轴（{fs} 条 freeze 记录）"
 
 
 def test_error_autolatches_then_pick(page, server):
     """异常抛出即刻上闸 → 小条浮出 → 直接指认，报告里留下 frozen_by=auto。"""
-    pos = page.evaluate(PROBE)
+    pos = _probe(page)
     page.wait_for_function("() => window.__fp_diag && window.__fp_diag.ring().length > 0")
 
     page.evaluate("() => setTimeout(() => { throw new Error('boom-autolatch') }, 0)")
@@ -201,7 +288,7 @@ def test_ws_disconnect_does_not_autolatch(page):
 
 def test_alt_click_records_without_entering_mode(page, server):
     """桌面快捷：Alt+点击 一个元素直接记录，不进模式、不出遮罩。"""
-    pos = page.evaluate(PROBE)
+    pos = _probe(page)
     page.wait_for_function("() => window.__fp_diag")
     page.keyboard.down("Alt")
     page.mouse.click(pos["x"], pos["y"])
@@ -320,7 +407,7 @@ def _move_bar_away(page, pt: dict) -> None:
 def test_touch_tap_previews_without_commit(touch_page):
     """触摸点一下 = 选中预览，**不**落盘：浮窗出「确定/重选」，归属已写出。"""
     pg = touch_page
-    pos = pg.evaluate(PROBE)
+    pos = _probe(pg)
     pg.wait_for_function("() => window.__fp_diag")
     _long_press(pg, 900)
     expect(pg.locator(".fp-diag-mask")).to_have_count(1)
@@ -345,7 +432,7 @@ def test_touch_tap_previews_without_commit(touch_page):
 def test_touch_confirm_commits(touch_page, server):
     """点「确定」才落盘，且报告里记的是按下那一刻的快照。"""
     pg = touch_page
-    pos = pg.evaluate(PROBE)
+    pos = _probe(pg)
     pg.wait_for_function("() => window.__fp_diag")
     _long_press(pg, 900)
     _move_bar_away(pg, pos)
@@ -370,7 +457,7 @@ def test_touch_confirm_commits(touch_page, server):
 def test_touch_reselect_returns_to_picking(touch_page):
     """「重选」退回点选态：模式不退、冻结不断、也没留下任何提交。"""
     pg = touch_page
-    pos = pg.evaluate(PROBE)
+    pos = _probe(pg)
     pg.wait_for_function("() => window.__fp_diag")
     _long_press(pg, 900)
     _move_bar_away(pg, pos)
@@ -394,7 +481,7 @@ def test_mouse_still_commits_in_touch_device(touch_page, server):
     """同一台触屏设备接上鼠标 → 仍有 hover，一点即记，不弹「确定」。
     这条钉的是"按事件源分流"，防将来有人图省事改成按设备类型一刀切。"""
     pg = touch_page
-    pos = pg.evaluate(PROBE)
+    pos = _probe(pg)
     pg.wait_for_function("() => window.__fp_diag")
     _long_press(pg, 900)
     _move_bar_away(pg, pos)
@@ -412,7 +499,7 @@ def test_no_toast_after_pick(page):
     回归：原实现在 pick() 成功后 toast('✅ 已记录 …')，稳稳定定挡在输入框上——
     用户报障之后紧接着就要打字描述问题，这时候被自己刚触发的提示挡住。
     """
-    pos = page.evaluate(PROBE)
+    pos = _probe(page)
     page.wait_for_function("() => window.__fp_diag")
     _long_press(page, 900)
 
