@@ -158,6 +158,8 @@ def test_diag_can_be_disabled(page, server):
     expect(page.locator(".status-bar")).to_be_visible()
     # 关闭后连入口热区都不建：不留一个"点了没反应"的 16px 盲区
     assert page.locator("#fp-diag-handle").count() == 0
+    # 也不许给业务按钮 💤 留下入口用样式（touch-action/callout 那条规则在这个 <style> 里）
+    assert page.locator("#fp-diag-style").count() == 0
 
 
 # ── 两个被质疑过的点，各钉一条 ────────────────────────────────────────
@@ -239,6 +241,72 @@ def test_handle_tap_is_inert(page):
     expect(page.locator(".sidebar.open")).to_have_count(1), "短按热区把抽屉捎带关掉了"
     fs = page.evaluate("() => window.__fp_diag.ring().filter(e => e[1] === 'F').length")
     assert fs == 0, f"短按热区污染了时间轴（{fs} 条 freeze 记录）"
+
+
+# ── 主入口：顶栏 💤（40×44，手指按得准）──────────────────────────────
+# 角热区 16×16 隐蔽但抠手指，所以主入口换成顶栏那颗 💤；角热区留着兜底
+# （窄屏抽屉展开时顶栏被 scrim/抽屉盖死，那时只有它可达）。
+
+
+def _halo_center(page) -> tuple[float, float]:
+    """顶栏 💤（主入口）的中心点。"""
+    box = page.locator("#haloBtn").bounding_box()
+    assert box, "#haloBtn 不在视口内，主入口无法命中"
+    return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+
+
+def _halo_on(page) -> bool:
+    return bool(page.evaluate("() => !!(window.isHaloEnabled && window.isHaloEnabled())"))
+
+
+def test_long_press_halo_btn_enters_without_toggling_halo(page):
+    """长按 💤 → 冻结 + 进指认；**顺手把光环切了**就是这条的回归点。
+
+    💤 本来是纯业务按钮（`onclick="toggleHalo()"`）。长按成立后若不吞掉紧随
+    的那一次 click，用户「想报障」的代价是光环被切（还会连带一次 canvas 重来）。
+    """
+    page.wait_for_function("() => window.__fp_diag && window.__fp_diag.ring().length > 0")
+    before = _halo_on(page)
+    x, y = _halo_center(page)
+    _long_press_at(page, x, y, 900)
+
+    expect(page.locator(".fp-diag-mask")).to_have_count(1)
+    assert page.evaluate("() => window.__fp_diag.frozen()") is True, "长按 💤 没冻住这一屏"
+    assert _halo_on(page) == before, "长按 💤 顺手把光环切了（业务被入口吞掉）"
+    fs = page.evaluate("() => window.__fp_diag.ring().filter(e => e[1] === 'F').length")
+    assert fs >= 1, "长按成立却没在时间轴留 F 记录——事后无法判断这一屏是不是静止的"
+
+    # 触屏浏览器补发的那次 click 会落在**按下时**的元素上（不是后出现的 mask），
+    # 桌面鼠标路径走不到这里。直接补一次：不吞掉它，光环就在这一刻被切。
+    page.eval_on_selector("#haloBtn", "el => el.click()")
+    page.wait_for_timeout(100)
+    assert _halo_on(page) == before, "长按后补发的 click 没被吞：光环被切了"
+
+    page.locator(".fp-diag-bar button.x").click()  # 退出（Esc 也行，这里显式点按钮）
+    expect(page.locator(".fp-diag-mask")).to_have_count(0)
+    assert page.evaluate("() => window.__fp_diag.frozen()") is False
+    assert _halo_on(page) == before, "退出模式时把光环一并切了"
+
+
+def test_tap_halo_btn_still_toggles_halo(page):
+    """短按 💤 仍走业务：光环翻转、不进模式、时间轴不留 freeze 噪声。
+
+    这是"把入口挂到业务按钮上"必须付的账：短按的语义一点都不能被长按吃掉。
+    """
+    page.wait_for_function("() => window.__fp_diag && window.__fp_diag.ring().length > 0")
+    before = _halo_on(page)
+    x, y = _halo_center(page)
+    page.mouse.click(x, y)
+    page.wait_for_timeout(300)
+
+    assert _halo_on(page) != before, "短按 💤 没切光环——长按入口把业务吞了"
+    assert page.locator(".fp-diag-mask").count() == 0, "短按被误判成长按了"
+    assert page.evaluate("() => window.__fp_diag.frozen()") is False
+    fs = page.evaluate("() => window.__fp_diag.ring().filter(e => e[1] === 'F').length")
+    assert fs == 0, f"短按 💤 污染了时间轴（{fs} 条 freeze 记录）"
+
+    page.mouse.click(x, y)  # 复原，别把光环开着留给后面的用例
+    page.wait_for_timeout(200)
 
 
 def test_error_autolatches_then_pick(page, server):

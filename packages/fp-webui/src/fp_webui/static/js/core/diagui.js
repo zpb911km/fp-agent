@@ -1,8 +1,10 @@
 /* ═══════════════════════════════════════════════════════════
    FP WebUI — 指认式报障界面（diagui）
 
-   四个入口，**两端都算数**（不是"移动端专用"）：
-     · 移动端：长按屏幕右下角热区 600ms（`.fp-diag-handle`，见 bindHandlePress）
+   入口，**两端都算数**（不是"移动端专用"）：
+     · 移动端主入口：长按顶栏 💤（`#haloBtn`，40×44，手指按得准，见 bindPressEntry）
+     · 移动端兜底：长按屏幕右下角 16×16 隐形热区（`.fp-diag-handle`）——
+       窄屏抽屉展开时顶栏被 scrim(110)/抽屉(120) 盖死，那时只有它可达
      · 桌面：Ctrl+Shift+B
      · 桌面快捷：Alt+点击 目标元素（不进模式，直接记）
      · 事故自动：抛异常 / 断线 → 立刻上闸（不等任何手势），
@@ -127,7 +129,14 @@ function ensureStyle() {
     '.fp-diag-pill span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#9fb0c4}',
     '.fp-diag-pill button{flex:0 0 auto;background:#24354a;color:#dbe5f0;border:0;',
     'border-radius:6px;padding:4px 10px;font:inherit;cursor:pointer}',
-    '.fp-diag-pill button.x{background:transparent;color:#7a848e}'
+    '.fp-diag-pill button.x{background:transparent;color:#7a848e}',
+    /* 顶栏 💤 兼任长按入口（diag 开着才注入：?diag=0 时这段样式不存在）。
+       manipulation = 关双击缩放、保留滚动；callout/user-select 关掉长按时
+       浏览器自己的文本选择/长按菜单，跟我们的 600ms 抢手势。
+       `.topbar-btn`(components.css) 前两条本来就有——这里重声明是**故意的**：
+       入口手势不该依赖业务样式表里某个声明哪天不被改掉；callout 则是它没有的。 */
+    '#haloBtn{touch-action:manipulation;-webkit-touch-callout:none;',
+    '-webkit-user-select:none;user-select:none}'
   ].join('');
   document.head.appendChild(s);
 }
@@ -572,22 +581,53 @@ function toast(msg, bad) {
 
 /* ── 入口 ──────────────────────────────────────────────── */
 
-/* ── 入口：长按右下角热区（移动端主入口）────────────────────
-   为什么不再绑状态栏：① 它是 20px 高的细条，手指按不准；② 更要命的是窄屏
-   抽屉展开时，整条状态栏被 scrim(110)/抽屉(120) 盖死——而"想报的那个状态"
-   很可能正是抽屉打开着的这一屏，入口却恰好在这个状态下不存在。
+/* ── 入口：长按（移动端主入口，两个落点同一套逻辑）──────────
+   **一个动作挂两个元素，不是一个**——因为两处的"可达状态集合"互补：
 
-   而且现存 UI 里找不到可替代的元素：抽屉展开时可点集合 = {抽屉 ∪ scrim}，
-   抽屉收起时 scrim 是 display:none，两个集合**交集为空**——没有任何现有
-   组件在"任何状态"都可达。所以入口由 diag 自己提供：一个 16×16 的纯热区
-   钉在屏幕右下角。三条性质是它成立的理由：
-     · position:fixed + z-index 9997 → 恒在抽屉/scrim 之上（任何状态都按得到），
-       恒在 mask(9998) 之下（进模式后被盖住，不与指认抢事件）
-     · 落点在状态栏右端的空白处，不压任何常态控件（`#buildHint`「前端已更新」
-       显示时会被吃掉最右 16px——极低频，且它只是提示，可接受）
-     · 没有任何业务语义：短按什么都不做，误碰的代价只是一次静默 freeze/unfreeze
-   顺带解决"状态栏 20px 太难按"——右下角是大拇指的自然落点。 */
+     · 主入口 `#haloBtn`（顶栏 💤，实测 box 40×44）——手指按得准。
+       这条是从「16×16 角热区」换过来的直接理由：隐蔽是它的优点，
+       抠手指是它的缺点。真机上更常见的不是"按到了"，而是"按飘了"。
+     · 兜底 `#fp-diag-handle`（右下角 16×16 隐形热区）——窄屏抽屉展开时，
+       scrim(110)/抽屉(120) 把顶栏(z-index:10)整条盖死，💤 在那个状态下
+       根本按不到；而"想报的那一屏"很可能正是抽屉开着的这一屏。
+       它 position:fixed + z-index 9997：恒在抽屉/scrim 之上（任何状态可达），
+       恒在 mask(9998) 之下（进模式后被盖住，不与指认抢事件）；落点在状态栏
+       右端空白处，不压任何常态控件；没有任何业务语义，短按什么都不做。
+     · 为什么不绑原来的 `.status-bar`：20px 高的细条，手指按不准，且同样会被
+       抽屉盖死（这正是当初做角热区的原因）。
+
+   挂在 💤 这种**业务按钮**上必须交代三条：
+     · 短按照旧切光环：冻结从 pointerdown 就起，但阈值内松手 → 静默回滚、
+       时间轴不留 F 记录，用户感知不到（见下 cancel）。
+     · 长按成立后必须**吞掉紧随的那一次 click**：否则一松手 `toggleHalo()`
+       被顺带执行——"我想报障，结果光环被切了"。见 bindSwallow。
+     · 💤 有业务语义，但**不进点击忽略表**（diag.js `watchInput` 只筛
+       `.fp-diag-*`，没有它）：报障时它仍是可指认的目标——「我点这个按钮
+       没反应」这类反馈正需要它。 */
 var HANDLE_ID = 'fp-diag-handle';
+var MAIN_ENTRY_ID = 'haloBtn';   // 顶栏 💤（appearance.js 的 halo 开关）
+
+/* 长按成立 → 吞掉这一次 click（一次性 + 超时自清，别误吞下一次正常点击） */
+var _swallow = null, _swallowUntil = 0;
+
+function bindSwallow() {
+  /* 必须在**捕获段**拦：`onclick="toggleHalo()"` 是元素自身的监听器，只在事件
+     到达目标时才跑；在 document 捕获段 stopPropagation，它就不成立了。
+     挂元素自己身上没用——AT_TARGET 阶段按注册顺序执行，解析期的 inline 属性
+     早于我们的 addEventListener 注册。 */
+  document.addEventListener('click', function (e) {
+    if (!_swallow) return;
+    if (Date.now() > _swallowUntil) { _swallow = null; return; }
+    var t = e.target;
+    if (!(t === _swallow || (_swallow.contains && _swallow.contains(t)))) return;
+    _swallow = null;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+  }, true);
+  /* 新的按下 = 新的意图 → 旧的吞标记作废（否则退出模式后 1 秒内的正常点击会被吞） */
+  document.addEventListener('pointerdown', function () { _swallow = null; }, true);
+}
 
 function ensureHandle() {
   var h = document.getElementById(HANDLE_ID);
@@ -599,23 +639,37 @@ function ensureHandle() {
   return h;
 }
 
-function bindHandlePress() {
-  var h = ensureHandle();
-  var timer = null, sx = 0, sy = 0, spec = false, pid = null;
+/** 把「按下即冻 → 600ms 进模式 → 提前松手静默回滚」挂到任意元素上。 */
+function bindPressEntry(target) {
+  if (!target) return;
+  var timer = null, sx = 0, sy = 0, spec = false, pid = null, fired = false;
 
   /* 投机冻结：手指按下就冻，不等阈值。
      这样"坏掉的那一屏"从**你决定要报的那一刻**就停住了——不存在"长按这
      600ms 里 bug 已经刷走"的赛跑。若只是个普通点按，静默回滚：解冻并补放
      暂存帧，用户完全感知不到，时间轴也不留噪声。 */
-  h.addEventListener('pointerdown', function (e) {
+  target.addEventListener('pointerdown', function (e) {
     if (_on) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;   // 右键/中键不当长按
     pid = e.pointerId;
     sx = e.clientX; sy = e.clientY;
-    // 捕获指针：滑出这 16px 也要收到 move/up，否则长按会"丢了尾巴"
-    if (h.setPointerCapture) { try { h.setPointerCapture(e.pointerId); } catch (err) {} }
+    fired = false;
+    // 捕获指针：滑出这一小块也要收到 move/up，否则长按会"丢了尾巴"
+    if (target.setPointerCapture) { try { target.setPointerCapture(e.pointerId); } catch (err) {} }
     if (!frozen()) { enterFreeze(true); spec = true; }
     if (timer) clearTimeout(timer);
-    timer = setTimeout(function () { timer = null; spec = false; pid = null; enter(); }, LONG_PRESS);
+    timer = setTimeout(function () {
+      timer = null; spec = false; fired = true;
+      /* 交还指针：进模式后抬指该落在 mask 上（否则按钮一直抓着这次手势，
+         抬指还会在它身上凑出一个 click——虽然也会被 bindSwallow 吞掉，
+         但让事件按真实几何走更干净）。 */
+      if (pid !== null && target.releasePointerCapture) {
+        try { target.releasePointerCapture(pid); } catch (err) {}
+      }
+      pid = null;
+      armSwallow(target);
+      enter();
+    }, LONG_PRESS);
   });
   function cancel(e) {
     if (pid !== null && e && e.pointerId !== undefined && e.pointerId !== pid) return;
@@ -623,12 +677,28 @@ function bindHandlePress() {
     if (timer) { clearTimeout(timer); timer = null; }
     if (spec) { spec = false; exitFreeze(true); }   // 静默回滚，帧不丢
   }
-  h.addEventListener('pointerup', cancel);
-  h.addEventListener('pointercancel', cancel);
-  h.addEventListener('pointermove', function (e) {
+  target.addEventListener('pointerup', cancel);
+  target.addEventListener('pointercancel', cancel);
+  target.addEventListener('pointermove', function (e) {
     if (e.pointerId !== pid) return;
     if (timer && (Math.abs(e.clientX - sx) > 10 || Math.abs(e.clientY - sy) > 10)) cancel(e);
   });
+  /* 长按成立后有些浏览器仍会在按钮上弹长按菜单；只在刚成立那一小段挡，
+     平时不碰右键（那是用户和浏览器的事）。 */
+  target.addEventListener('contextmenu', function (e) {
+    if (fired || Date.now() <= _swallowUntil) { e.preventDefault(); }
+  });
+}
+
+function armSwallow(node) {
+  _swallow = node;
+  _swallowUntil = Date.now() + 1000;
+}
+
+function bindEntries() {
+  bindSwallow();
+  bindPressEntry(ensureHandle());                               // 兜底：右下角 16×16
+  bindPressEntry(document.getElementById(MAIN_ENTRY_ID));        // 主入口：顶栏 💤
 }
 
 /* ── 事故自动闸门的小条 ────────────────────────────────────
@@ -688,7 +758,7 @@ function bindAltClick() {
 
 export function init() {
   ensureStyle();          // 热区要在 init 就位：样式若等到 enter() 才注入，热区会是个裸 div
-  bindHandlePress();
+  bindEntries();          // 顶栏 💤（主入口）+ 右下角 16×16（兜底），同一套长按逻辑
   bindAltClick();
   onAutoLatch(function (phase) {
     if (phase === 'latched') showPill(autoReason());

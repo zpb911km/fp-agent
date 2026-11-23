@@ -224,6 +224,26 @@ def server():
         _kill(proc)
 
 
+# ── Chromium 启动参数：把外网字体的域名钉死到不可达地址 ────────────────
+# 为什么必须这么做：`index.html` 里有两条 `fonts.googleapis.com/css2` 的
+# `<link rel=stylesheet>`。样式表是**阻塞**资源——浏览器的模块脚本（`type=module`
+# 天然 defer）要等 CSSOM 就绪才执行，于是 `DOMContentLoaded` 被它拖住。
+# 本机到 Google 的 RTT 时不时飙到 5~14s（实测同一次 run 内 0.4s 与 14s 交替出现），
+# 一超 `page.goto` 的 15s 就成**整用例 ERROR**，且看起来像"服务器挂了"/"我的改动把页面
+# 搞坏了"——排查成本极高（2026-11-23 三连跑全红，三次红的用例还各不相同）。
+# 表现是 goto 超时但 `/api/health` 正常，`requestfinished` 里能看到这两条 URL 迟迟不回来。
+# 做法：`--host-resolver-rules` 让这两个域名解析到 127.0.0.1:1（连接立刻被拒），
+# 于是 CSS 请求**毫秒级失败**、DCL 立即放行。放在 launch 上而不是 `context.route`——
+# 用例里有 5 处自己 `browser.new_context()`（触屏/移动端视口），逐处加必漏。
+# 安全性：没有任何用例断言字体（`grep font-family tests/e2e` 为空），断掉的后果只是
+# 回落到字体栈里的系统字体，布局断言（bounding_box/尺寸）不受影响。
+# 只钉字体域名，jsdelivr 那几条（marked/dompurify/mermaid/katex）照常走网络——它们是
+# 功能依赖，有些用例要真渲染 markdown。 */
+_LAUNCH_ARGS = [
+    "--host-resolver-rules=MAP fonts.googleapis.com 127.0.0.1:1, MAP fonts.gstatic.com 127.0.0.1:1",
+]
+
+
 @pytest.fixture()
 def browser():
     # function 级：session 级 sync_playwright 的 greenlet/asyncio loop 会活到
@@ -231,7 +251,7 @@ def browser():
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as p:
-        b = p.chromium.launch()
+        b = p.chromium.launch(args=_LAUNCH_ARGS)
         yield b
         b.close()
 
