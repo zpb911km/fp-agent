@@ -17,7 +17,7 @@
 import './ui.js';
 import './app.js';
 
-import { autoResize, handleInputFocus, toggleCmdPalette, closeSocket } from './ui.js';
+import { autoResize, handleInputFocus, closeSocket } from './ui.js';
 import { conn as wsConn } from './features/ws.js';
 import {
   doLogin, openSessions, closeSessions, newAgent, reloadAgent, clearSession,
@@ -39,7 +39,7 @@ import {
 Object.assign(window, {
   doLogin, openSessions, closeSessions, newAgent, reloadAgent, clearSession,
   toggleHalo, toggleTheme, onFileInputChange, handleKeyDown, sendMessage,
-  onSessionsSearchInput, autoResize, handleInputFocus, toggleCmdPalette,
+  onSessionsSearchInput, autoResize, handleInputFocus,
   toggleSidebar, refreshSessions
 });
 

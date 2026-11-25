@@ -3,7 +3,7 @@
    ═══════════════════════════════════════════════════════════ */
 // @ts-nocheck
 
-import { messagesEl, inputEl, sessionId, autoResize, addUserMessage, addAssistantMessage, clearUI, setProcessing, setPendingBacktrack, showError, sessionLabel, closeCmdPalette, navigateCmdList, confirmCmdSelection, toggleCmdPalette, ws } from '../ui.js';
+import { messagesEl, inputEl, sessionId, autoResize, addUserMessage, addAssistantMessage, clearUI, setProcessing, setPendingBacktrack, showError, sessionLabel, ws } from '../ui.js';
 import { authFetch } from '../core/http.js';
 import { isTouchUI } from '../core/env.js';
 import { store } from '../core/store.js';
@@ -29,7 +29,6 @@ messagesEl.addEventListener('click', function(e) {
 });
 
 export function sendMessage() {
-  closeCmdPalette();
   var text = inputEl.value.trim();
   // 有待发文件时允许纯文件消息（正文可为空，引用即正文）
   if ((!text && !hasPendingFiles()) || !ws || ws.readyState !== WebSocket.OPEN) return;
@@ -83,40 +82,10 @@ export function sendMessage() {
   try { ws.send(JSON.stringify({ type: 'message', content: text })); } catch(e) { showError('发送失败'); setProcessing(false); }
 }
 
-// ── 快捷命令面板 ──
+// ── 键盘 ──
+// 快捷命令面板的 Ctrl+/、方向键导航、Enter 选中、Esc 关闭全部归客户端插件
+// quick-cmd 处理（它在 document 捕获阶段接管，先于本函数）。
 export function handleKeyDown(event) {
-  var palette = document.getElementById('cmdPalette');
-
-  // Ctrl+/ 切换快捷命令面板
-  if (event.ctrlKey && event.key === '/') {
-    event.preventDefault();
-    toggleCmdPalette();
-    return;
-  }
-
-  // 面板打开时：键盘导航
-  if (!palette.hidden) {
-    if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      navigateCmdList(1);
-      return;
-    }
-    if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      navigateCmdList(-1);
-      return;
-    }
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      confirmCmdSelection();
-      return;
-    }
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      closeCmdPalette();
-      return;
-    }
-  }
 
   // Enter 的语义取决于有没有 Shift 键（见 core/env.js）：
   //   桌面 → Enter 发送、Shift+Enter 换行

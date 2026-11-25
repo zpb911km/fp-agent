@@ -102,13 +102,8 @@
            否则 spinner 与这句旧文案会在同一容器里上下并存（用户报的"新旧两种提示"） -->
       <div class="sidebar-body" id="sessionsList"></div>
 
-      <!-- ⑤ 快速命令入口（原输入栏 ⚡ 按钮；#cmdPalette 浮层留输入区，快捷键 Ctrl+/ 不变） -->
-      <div class="sidebar-foot">
-        <button class="side-btn" id="cmdBtn" onclick="toggleCmdPalette()"
-                title="快捷命令 (Ctrl+/)" aria-label="快捷命令" type="button">
-          <span aria-hidden="true">⚡</span> 快速命令
-        </button>
-      </div>
+      <!-- 快速命令入口不在这里：由客户端插件 quick-cmd 自行挂载
+           （{DATA}/private/addons/quick-cmd/；插件缺席则整块不存在） -->
     </aside>
     <!-- 窄屏抽屉遮罩（点击关闭侧边栏） -->
     <div class="sidebar-scrim" id="sidebarScrim" hidden></div>
@@ -155,7 +150,6 @@
         <div class="input-wrapper">
 
           <button class="cmd-btn attach-btn" id="attachBtn" onclick="document.getElementById('fileInput').click()" title="上传文件（选中即后台上传到 fp_inbox）" aria-label="上传文件" type="button">📎</button>
-          <!-- ⑤ 快速命令已移入 sidebar（#cmdBtn 现仅存在于 .sidebar-foot，此处原按钮已删，消除重复 id） -->
           <div class="input-console">
             <textarea id="inputField" class="input-field" rows="1"
                       placeholder="输入指令..."
@@ -175,11 +169,7 @@
             ➤
           </button>
         </div>
-        <!-- 快捷命令浮层 -->
-        <div class="cmd-palette" id="cmdPalette" role="listbox" aria-label="快捷命令" hidden>
-          <div class="cmd-palette-header">⚡ 快捷命令</div>
-          <div class="cmd-palette-list" id="cmdList"></div>
-        </div>
+        <!-- 快捷命令浮层不在这里：由插件 quick-cmd 插到本 .input-area 内、.input-hint 之前 -->
         <div class="input-hint">
           <!-- Enter 的语义按环境切换（core/env.js 判定，CSS 二选一）：
                桌面有 Shift → Enter 发送；触屏无 Shift → Enter 换行、➤ 发送 -->

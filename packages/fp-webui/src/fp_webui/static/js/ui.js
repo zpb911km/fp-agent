@@ -19,7 +19,6 @@ export * from './components/thinking.js';
 export * from './components/tools.js';
 export * from './components/stream.js';
 export * from './components/control.js';
-export * from './components/cmdpalette.js';
 export * from './components/history.js';
 export * from './components/mermaidzoom.js';
 export * from './components/mermaid.js';

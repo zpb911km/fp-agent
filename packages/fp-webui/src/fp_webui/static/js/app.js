@@ -11,7 +11,7 @@
 
 import { handlers } from './core/handlers.js';
 import { setOnUnauthorized, isAuthed } from './core/http.js';
-import { closeCmdPalette, scrollToBottom } from './ui.js';
+import { scrollToBottom } from './ui.js';
 import { store } from './core/store.js';
 import { sendMessage } from './features/compose.js';
 import { cancelMessage, probeWake } from './features/ws.js';
@@ -44,22 +44,11 @@ document.addEventListener('DOMContentLoaded', function() {
   // 窄屏抽屉遮罩点击关闭（原 #sessionsModal 浮层遮罩的替代）
   document.getElementById('sidebarScrim').addEventListener('click', closeSessions);
 
-  // ESC 关闭（命令面板 → 会话模态框）
+  // ESC 关闭会话模态框
+  // （命令面板的 Esc 归客户端插件 quick-cmd 自己处理——它有自己的开合状态）
   document.addEventListener('keydown', function(e) {
     if (e.key === 'Escape') {
-      if (!document.getElementById('cmdPalette').hidden) {
-        closeCmdPalette();
-      } else {
-        closeSessions();
-      }
-    }
-  });
-
-  // 点击输入区外部关闭命令面板
-  document.addEventListener('click', function(e) {
-    if (document.getElementById('cmdPalette').hidden) return;
-    if (!e.target.closest('.input-area')) {
-      closeCmdPalette();
+      closeSessions();
     }
   });
 
