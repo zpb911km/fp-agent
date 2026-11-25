@@ -644,6 +644,50 @@ Agent 侧约定：hub 是哑的——收件处理、文件挪放、产物放 `fp
 
 ---
 
+## 5.y 客户端插件（addons，实验 · 暂行）
+
+前端可以被现场扩展，但**插件协议一个字都还没定**，所以宿主刻意不建插件系统，
+只开两条文件口子：
+
+| 接口 | 鉴权 | 说明 |
+|---|---|---|
+| `GET /api/addons` | 需 token | 列 `{DATA}/private/addons/` 下的文件夹：`{addons:[{name, manifest\|null}]}`。`addon.json` 缺失/损坏**不隐藏**该插件，只降级成 `manifest: null` |
+| `GET /addons/<name>/<path>` | **免鉴权** | 插件静态资源。`<script type="module">` / `<link>` / `import()` 都带不了 `Authorization` 头，故与 `/static` 同待遇；**扩展名白名单**（js/mjs/css/json/map/md/txt/svg/png/jpg/gif/webp/woff/woff2/ttf）+ `realpath` 必须真落在插件根内（同时挡 `../` 与指向外部的符号链接）+ `no-cache`/ETag（改一行插件、F5 即生效） |
+
+**权责边界（改之前先读）**：宿主只做文件通道——清单拉取、已加载注册表、
+下拉菜单、开关状态、CSS 全部在插件自己手里。`static/js/main.js` 末尾只有**一行硬编码**
+`import('/addons/protocol-draft/index.js')`，`.catch` 只 `console.warn`：没有通用发现规则
+之前不在这里长第二行逻辑，插件缺席或写坏不能影响主应用。
+
+同样故意**不碰**的两处：`core/events.js` 的 `Map<type, fn>` 单值（`on()` 重复注册是覆盖，
+把单值改多播属独立重构，不在实验特性里夹带）；`ext` 资产体系（`fp ext` 的
+promote/share/审查全假设单文件 py，`ext_scanner` 只扫 `.py`，把插件包塞进去
+等于「零扫描即通过」的假语义）。位置在 `private/`，但**不等于**纳入资产体系。
+
+**加一个插件**（刷新页面即可，不必重启 fp 进程）：
+
+```
+~/.local/share/fp/private/addons/<name>/
+  addon.json     # 可选：name/title/version/api/icon/entry/enabled_by_default/desc
+  index.js       # ESM，导出 activate(host) / deactivate()
+  ...            # 随便放 css / 图片 / 子模块，相对 import 自动解析到本目录
+```
+
+**契约（暂行）**：副作用只写在 `activate(host)` 里（同一次会话内重复 `import()` 命中模块
+缓存、不重跑模块体，只重跑 `activate()`）；开关语义 **C**——`deactivate()` 立即撤销 +
+写 `localStorage.fp_addons_enabled`，刷新后彻底不再 `import`；引导插件自身恒启用
+（入口在 `main.js`，菜单里开关置灰）。`host` 目前给 `{name, api:1, manifest, manager}`，
+**同源全权**：可读写 `store`、订阅全部 WS 事件、发任意 C2S 帧、注册渲染器与 UI 挂点、
+直接 `fetch`——不沙箱、不白名单，只在菜单与文档标「实验」。唯一配套的是**故障隔离**：
+`dispatch` 逐个 handler try/catch、单插件 load 失败跳过、连续抛错 N 次自动 `deactivate`。
+
+已知限制：清单接口要 token，故加载在登录后开始；插件改动不触发宿主构建戳提示
+（`_compute_build_stamp` 只扫包内 static），改完自己刷新；多标签页开关状态靠
+`localStorage`、不实时同步。**不要把插件放进 `static/`**——那会被分发出去，
+且 `?_t=` 改写会漏掉子模块。
+
+---
+
 ## 6. WebSocket 协议
 
 ### 6.1 连接

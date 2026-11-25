@@ -26,6 +26,10 @@ _HISTORY_404 = re.compile(r"/api/sessions/[^/]+/messages$")
 # 可能跑着没有该端点的旧 Python → 401；此时前端退回资产版本串自检）。
 # 浏览器网络层对 401 必打一条 console error，前端 catch 得了但日志抑制不了。
 _BUILD_PROBE_401 = re.compile(r"/api/build$")
+# /addons/<name>/... 是客户端插件（{DATA}/private/addons）的静态资源，属**可选资产**：
+# e2e 用隔离 data 目录起服务，插件必然缺席 → import() 必打一条同源 404 console error，
+# 前端 .catch 得了但浏览器网络层日志抑制不了。缺席是合法状态，不算页面 JS 问题。
+_ADDON_PROBE = re.compile(r"/addons/")
 
 
 def _ext_urls(errlog, base_url):
@@ -44,7 +48,9 @@ def _js_problems(errlog, base_url):
     out = list(errlog["pageerror"])
     for text, url in errlog["console"]:
         if "Failed to load resource" in text:
-            if url.startswith(base_url) and not (_HISTORY_404.search(url) or _BUILD_PROBE_401.search(url)):
+            if url.startswith(base_url) and not (
+                _HISTORY_404.search(url) or _BUILD_PROBE_401.search(url) or _ADDON_PROBE.search(url)
+            ):
                 out.append(f"同源资源加载失败: {url}")
         else:
             out.append(text)

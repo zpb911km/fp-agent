@@ -67,6 +67,14 @@ fp-webui --reload             # 开发用：uvicorn 热重载
 - **文件中枢** — 双向哑管道：上传落 `fp_inbox/`（原名、撞名覆盖），agent 产物放
   `fp_outbox/`；消息里的 `[filehub:inbox/<name>]` / `[filehub:outbox/<name>]` 由 Markdown
   渲染器识别为下载链接（带 `Authorization` 头上传下载，token 不进 URL），404 就地转失效态。
+- **客户端插件（addons，实验 · 暂行）** — 宿主**只出两个文件接口**，不建插件系统：`GET /api/addons`
+  列 `{DATA}/private/addons/` 下的文件夹，`GET /addons/<name>/<path>` 供插件静态资源（免鉴权、
+  扩展名白名单、realpath 防穿越、`no-cache`+ETag，改一行插件 F5 即生效）。清单拉取、已加载注册表、
+  下拉菜单、开关状态、样式全部由插件自己实现；`static/js/main.js` 末尾只有一行硬编码
+  `import('/addons/protocol-draft/index.js')` 且 `.catch` 只 warn——插件缺席/写坏不影响主应用。
+  开关语义 C：`deactivate()` 立即撤销 UI 与监听 + 写 `localStorage`，刷新后彻底不再 `import`。
+  **不并入 `ext` 资产体系**（`fp ext` 的审查/promote/share 全假设单文件 py，`ext_scanner` 只扫 `.py`，
+  塞进去等于「零扫描即通过」的假语义）。协议未定，见 `private/addons/protocol-draft/README.md`。
 - **断连续传** — 连接只是传输层：断连只清推送任务与订阅，处理任务归属会话级 runtime 继续跑；
   重连带 `?seq=&run_id=` 协商，能重放走环形缓冲（`replay`），溢出或换轮则 `resync` 让前端全量重拉。
 - **本轮重放** — 会话文件在**轮次结束**才落盘，所以轮次进行中 GET `/messages` 里没有本轮。新开页
@@ -96,6 +104,7 @@ REST 走 `Authorization: Bearer <token>`（`/api/auth`、`/api/health` 白名单
 | `POST /api/sessions/{sid}/rename` | 人工重命名会话摘要（body `{summary}`）；写入即锁定，`""` = 撤销锁定回到自动派生 |
 | `POST /api/agent/new` · `GET /api/commands` · `GET /api/ui/schema` | 换实例 · 斜杠命令表 · WS 协议契约 + 工具卡/面板描述 |
 | `POST /api/files`（表单字段 `file`） · `GET /api/files/download?box=&name=` | 上传到 inbox · 从 inbox/outbox 下载（realpath 防穿越） |
+| `GET /api/addons` · `GET /addons/{name}/{path}` | 客户端插件清单（`{DATA}/private/addons/`，需 token） · 插件静态资源（**免鉴权**，与 `/static` 同待遇：`<script type=module>`/`import()` 带不了 `Authorization`；扩展名白名单 + realpath 防穿越 + `no-cache`/ETag） |
 | `GET /` | 聊天界面 HTML |
 
 WebSocket `ws://host:port/ws/chat?token=<token>&seq=<int>&run_id=<str>`：

@@ -1627,6 +1627,101 @@ if os.path.isdir(_static_dir):
     app.mount("/static", StaticFiles(directory=_static_dir), name="static")
 
 
+# ════════════════════════════════════════════════════════════
+# 6b. 客户端插件包（addons）—— 实验性文件通道
+# ════════════════════════════════════════════════════════════
+#
+# 权责边界（重要，改动前先读）：
+#   webui 只提供**服务器文件接口**，不管理插件——清单拉取、已加载注册表、
+#   下拉菜单、开关状态全部由插件自己实现。引导也只是 static/js/main.js 里
+#   一行硬编码 import。协议还是草稿、随时会改，故全部外置：
+#   不纳入 ext 资产体系（不走 ASSET_TYPES、不做 Python 审查、不进 fp ext list）。
+#
+# 位置固定：{DATA}/private/addons/<name>/，文件夹即插件包，可含任意静态资源。
+#   GET /api/addons            磁盘清单（鉴权：路径以 /api/ 开头，auth_middleware 覆盖）
+#   GET /addons/{name}/{path}  插件静态资源（免鉴权，与 /static 同待遇——
+#                              <script type="module"> / <link> / import() 都带不了
+#                              Authorization 头，必须公开；插件源码本就在本机）
+_ADDONS_DIR: str = os.path.join(get_data_dir(), "private", "addons")
+
+# 静态资源扩展名白名单：不在表里的扩展名一律 404。
+# 用白名单而非黑名单：目录在 DATA 下，任何文件都可能被放进来（.env / .bak /
+# .py），漏一个就是整目录可下载。
+_ADDON_MIME: dict[str, str] = {
+    ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".map": "application/json; charset=utf-8",
+    ".md": "text/markdown; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+    ".ttf": "font/ttf",
+}
+
+
+@app.get("/api/addons")
+async def list_addons() -> dict[str, Any]:
+    """列出插件文件夹（只读磁盘；不持有任何开关状态）。
+
+    manifest 缺失或损坏**不隐藏**该插件：协议未定，先让它能跑起来，
+    显示成什么样由前端自己决定。开关状态归前端 localStorage。
+    """
+    items: list[dict[str, Any]] = []
+    try:
+        names = sorted(os.listdir(_ADDONS_DIR))
+    except OSError:
+        names = []
+    for name in names:
+        if name.startswith("."):
+            continue
+        plugin_dir = os.path.join(_ADDONS_DIR, name)
+        if not os.path.isdir(plugin_dir):
+            continue
+        manifest: dict[str, Any] | None = None
+        manifest_path = os.path.join(plugin_dir, "addon.json")
+        if os.path.isfile(manifest_path):
+            try:
+                with open(manifest_path, encoding="utf-8") as f:
+                    loaded = json.load(f)
+                manifest = cast("dict[str, Any]", loaded) if isinstance(loaded, dict) else None
+            except (OSError, ValueError):
+                manifest = None  # 坏 manifest 只降级，不抛错
+        items.append({"name": name, "manifest": manifest})
+    return {"addons": items}
+
+
+@app.get("/addons/{name}/{path:path}")
+async def addon_asset(name: str, path: str, request: Request) -> Response:
+    """插件静态资源：realpath 校验防穿越 + 扩展名白名单。"""
+    if not name or name in {".", ".."} or "/" in name or "\\" in name:
+        raise HTTPException(status_code=404, detail="未找到")
+    media_type = _ADDON_MIME.get(os.path.splitext(path)[1].lower())
+    if media_type is None:
+        raise HTTPException(status_code=404, detail="未找到")
+
+    root = os.path.realpath(_ADDONS_DIR)
+    target = os.path.realpath(os.path.join(root, name, path))
+    # 必须真落在 root 之内：挡住 ../ 以及指向外部的符号链接
+    if not target.startswith(root + os.sep) or not os.path.isfile(target):
+        raise HTTPException(status_code=404, detail="未找到")
+
+    # no-cache + ETag：插件改一行、F5 即生效（与 /static 同一取舍）
+    st = os.stat(target)
+    etag = f'W/"{st.st_mtime_ns:x}-{st.st_size:x}"'
+    headers = {"Cache-Control": "no-cache", "ETag": etag}
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=headers)
+    return FileResponse(target, media_type=media_type, headers=headers)
+
+
 # ── 主页 ──────────────────────────────────────────────────
 
 _T_RE = re.compile(r'([A-Za-z0-9_./-]+\.(?:css|js|png|svg|ico))\?_t=([^"\'\s>&]*)')

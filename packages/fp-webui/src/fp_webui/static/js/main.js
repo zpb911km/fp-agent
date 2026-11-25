@@ -95,3 +95,13 @@ window.__fp_test = {
   getToolCard: getToolCard,
   toolMetaLoaded: isLoaded
 };
+
+/* ── 客户端插件引导（实验 · 暂行）────────────────────────────
+   这里只做一件事：把 /addons/ 下的引导插件拉起来。
+   不发现、不管理、不开关任何插件——清单、菜单、开关状态全在插件
+   自己手里（协议还是草稿）。入口路径**硬编码**，因为还没有通用
+   发现规则；协议定稿前不打算在这里长出第二行逻辑。
+   失败只 warn：插件没装/没启动不能影响主应用。 */
+import('/addons/protocol-draft/index.js').catch(function (e) {
+  console.warn('[addons] 引导插件未加载（不影响主应用）:', e);
+});
