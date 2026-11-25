@@ -9,8 +9,13 @@
 分层：
   n1 开合 —— 点按钮打开且保持打开、位置（侧边栏底部 / .input-area 内）
   n2 交互 —— 选中填进输入框 + 键盘（Ctrl+/ ↑↓ Enter Esc）+ 点外部关闭
-  n3 生命周期 —— 🧩 关掉插件后 DOM/<style>/接缝一点不剩，再开复原
-  n4 包内无残留 —— 宿主静态资源里不该再有任何 cmdpalette 痕迹（无需浏览器）
+  n3 外观 —— 视觉完全由宿主 CSS 提供（插件用宿主类名、自己不注入样式表）
+  n4 生命周期 —— 🧩 关掉插件后 DOM/接缝一点不剩，再开复原
+  n5 包内无残留 —— 逻辑（元件/事件/文件/schema）搬空了；样式基元留在宿主
+
+为什么 n3/n5 是这么切的：插件只带「结构与行为」，外观复用宿主的
+`.cmd-palette` / `.sidebar-foot` 那套组件样式。所以包里**不该再有逻辑**，
+但**该仍有样式基元**——宿主不为什么插件改自己的样式表，插件走了包也自洽。
 
 插件来自本机真实数据目录（quick-cmd 本来就是这个机器上的插件），e2e 用隔离
 数据目录起服务，所以缺席时 skip 而不是假绿——与 test_price_indicator_e2e.py 同一取舍。
@@ -35,8 +40,7 @@ MANAGER = "protocol-draft"
 BTN = "#fpQcBtn"
 PALETTE = "#fpQcPalette"
 LIST = "#fpQcList"
-ITEM = ".fp-qc-item"
-STYLE = "#fp-qc-style"
+ITEM = ".cmd-item"
 INPUT = "#inputField"
 
 
@@ -102,12 +106,12 @@ def _commands(page: Page) -> list[dict[str, str]]:
 def test_click_button_opens_palette_and_keeps_it_open(addons_installed, page):  # noqa: ARG001
     _wait_ready(page)
 
-    # 挂载位置：侧边栏底部（自己建的 .fp-qc-foot），不是输入栏
-    assert page.evaluate("() => !!document.querySelector('#sidebar .fp-qc-foot > #fpQcBtn')"), (
-        "按钮必须挂在 #sidebar 的 .fp-qc-foot 里"
+    # 挂载位置：侧边栏底部（宿主的 .sidebar-foot 容器），不是输入栏
+    assert page.evaluate("() => !!document.querySelector('#sidebar .sidebar-foot > #fpQcBtn')"), (
+        "按钮必须挂在 #sidebar 的 .sidebar-foot 里"
     )
 
-    # 浮层落位：插在 .input-area 内、.input-hint 之前（原 #cmdPalette 的位置）
+    # 浮层落位：插在 .input-area 内、.input-hint 之前（宿主原本给命令浮层留的位置）
     assert page.evaluate(
         """() => {
              const p = document.getElementById('fpQcPalette');
@@ -128,13 +132,15 @@ def test_click_button_opens_palette_and_keeps_it_open(addons_installed, page):  
     cmds = _commands(page)
     assert cmds, "命令注册表为空，无法验证选区（视为环境问题）"
     expect(page.locator(ITEM)).to_have_count(len(cmds))
-    names = page.evaluate("() => Array.from(document.querySelectorAll('#fpQcList .fp-qc-key')).map(e => e.textContent)")
+    names = page.evaluate(
+        "() => Array.from(document.querySelectorAll('.cmd-palette-list .cmd-item-key')).map(e => e.textContent)"
+    )
     assert names == [c["name"] for c in cmds], f"列表与接口不一致: {names[:3]} vs {[c['name'] for c in cmds[:3]]}"
 
     # 鼠标与键盘共用同一个高亮（state.hi）：hover 第二行 → 只有它 highlighted
     page.locator(ITEM).nth(1).hover()
     hl = page.evaluate(
-        "() => Array.from(document.querySelectorAll('.fp-qc-item'))"
+        "() => Array.from(document.querySelectorAll('.cmd-item'))"
         ".map((e, i) => e.classList.contains('highlighted') ? i : -1).filter(i => i >= 0)"
     )
     assert hl == [1], f"hover 高亮应唯一且在第 2 行，实得 {hl}"
@@ -192,7 +198,73 @@ def test_select_and_keyboard(addons_installed, page):  # noqa: ARG001
     expect(page.locator(PALETTE)).to_be_hidden()
 
 
-# ── n3 生命周期（关掉必须一点不剩）──────────────────────────
+# ── n3 外观：视觉由宿主 CSS 提供，插件不自带样式 ─────────────
+
+
+def test_appearance_comes_from_host_css(addons_installed, page):  # noqa: ARG001
+    """外观必须与宿主组件库同一份真相。
+
+    用户报过「迁成插件以后变丑了」：上一版插件自己写了一套 fp-qc-* 样式，
+    值抄了个大概但不等价（边框/阴影/字号/回弹动画全飘）。判据放这里：
+    元素类名必须是宿主的组件类名，且**计算样式**确实是宿主那套粗野主义的值。
+    """
+    _wait_ready(page)
+
+    # 插件不注入任何样式表（外观全部来自 components.css / sidebar.css）
+    assert (
+        page.evaluate("""() => document.querySelectorAll('style[id^="fp-qc"], link[href*="quick-cmd"]').length""") == 0
+    ), "插件不该注入样式表：外观应复用宿主 CSS"
+
+    # ① 类名：与宿主组件库一致
+    assert page.evaluate(
+        """() => {
+             const p = document.getElementById('fpQcPalette');
+             const b = document.getElementById('fpQcBtn');
+             return p.classList.contains('cmd-palette')
+                 && !!p.querySelector('.cmd-palette-header')
+                 && !!p.querySelector('.cmd-palette-list')
+                 && b.classList.contains('side-btn')
+                 && b.parentElement.classList.contains('sidebar-foot');
+           }"""
+    ), "浮层/按钮必须使用宿主组件类名（cmd-palette / side-btn …）"
+
+    page.locator(BTN).click()
+    expect(page.locator(PALETTE)).to_be_visible()
+    expect(page.locator(ITEM).first).to_be_visible()
+    assert page.evaluate("() => !!document.querySelector('.cmd-item .cmd-item-left .cmd-item-key')"), (
+        "列表项必须是 .cmd-item > .cmd-item-left > .cmd-item-key 那套结构"
+    )
+
+    # ② 计算样式：宿主 components.css「命令面板 v2」的实际值
+    style = page.evaluate(
+        """() => {
+             const p = document.getElementById('fpQcPalette');
+             const cs = getComputedStyle(p);
+             const hs = getComputedStyle(p.querySelector('.cmd-palette-header'));
+             const it = getComputedStyle(p.querySelector('.cmd-item'));
+             const btn = getComputedStyle(document.getElementById('fpQcBtn'));
+             return {
+               palette_border: cs.borderTopWidth,
+               palette_maxh: cs.maxHeight,
+               palette_shadow: cs.boxShadow !== 'none',
+               palette_anim: cs.animationName !== 'none',
+               header_fontsize: hs.fontSize,
+               header_spacing: hs.letterSpacing,
+               item_minh: it.minHeight,
+               btn_border: btn.borderTopWidth,
+             };
+           }"""
+    )
+    assert style["palette_border"] == "2px", style
+    assert style["palette_maxh"] == "280px", style
+    assert style["palette_shadow"] is True, style
+    assert style["palette_anim"] is True, style
+    assert style["header_fontsize"] == "11px", style
+    assert style["header_spacing"] == "1.5px", style
+    assert style["btn_border"] == "2px", style
+
+
+# ── n4 生命周期（关掉必须一点不剩）──────────────────────────
 
 
 def test_toggle_off_removes_everything(addons_installed, page):  # noqa: ARG001
@@ -200,7 +272,6 @@ def test_toggle_off_removes_everything(addons_installed, page):  # noqa: ARG001
         pytest.skip(f"本机未安装引导插件 {MANAGER}，无菜单可点")
     _wait_ready(page)
     expect(page.locator(BTN)).to_be_visible()
-    expect(page.locator(STYLE)).to_have_count(1)
 
     btn = page.locator("#fpAddonBtn")
     expect(btn).to_be_visible(timeout=20000)
@@ -213,7 +284,8 @@ def test_toggle_off_removes_everything(addons_installed, page):  # noqa: ARG001
     sw.click()  # 关：deactivate 立即生效
     expect(page.locator(BTN)).to_have_count(0)
     expect(page.locator(PALETTE)).to_have_count(0)
-    expect(page.locator(STYLE)).to_have_count(0)
+    # 宿主自有 DOM 不受影响（插件只摘掉自己插的那两块）
+    assert page.evaluate("() => !!document.querySelector('.input-area > .input-hint')")
     assert page.evaluate("() => typeof window.__fp_quickcmd") == "undefined", "接缝也要删掉"
     # 关掉插件后 Ctrl+/ 不能留下半截行为（没有浮层可开）
     page.keyboard.press("Control+/")
@@ -221,16 +293,16 @@ def test_toggle_off_removes_everything(addons_installed, page):  # noqa: ARG001
 
     sw.click()  # 再开：activate 重跑，可逆
     expect(page.locator(BTN)).to_be_visible()
-    expect(page.locator(STYLE)).to_have_count(1)
     page.locator(BTN).click()
     expect(page.locator(PALETTE)).to_be_visible()
 
 
-# ── n4 包内无残留（纯 HTTP，不需要浏览器）────────────────────
+# ── n5 包内无残留（纯 HTTP，不需要浏览器）────────────────────
 
 
-def _get(base: str, path: str) -> tuple[int, str]:
-    req = urllib.request.Request(base + path)
+def _get(base: str, path: str, token: str = "") -> tuple[int, str]:
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    req = urllib.request.Request(base + path, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=10) as r:
             return r.status, r.read().decode("utf-8", "replace")
@@ -239,14 +311,19 @@ def _get(base: str, path: str) -> tuple[int, str]:
             return e.code, e.read().decode("utf-8", "replace")
 
 
-def test_package_has_no_leftovers(server):
-    """组件整块归插件后，宿主包里不该再有任何它的痕迹。"""
+def test_package_has_no_leftover_logic(server):
+    """逻辑整块归插件后，宿主包里不该再有它的元件/入口/文件/schema 条目。
+
+    但**样式基元要留着**：`.cmd-palette` / `.sidebar-foot` 是宿主组件库的一部分，
+    插件复用它们取外观。这一条同时是「宿主不为什么插件改自己的样式表」的守门人——
+    谁要是为了插件去删/改这些规则，这里会红。
+    """
     base = server.base_url
 
     status, html = _get(base, "/")
     assert status == 200
-    for stale in ("cmdPalette", "cmdBtn", "cmdList", "cmd-palette", "sidebar-foot", "toggleCmdPalette"):
-        assert stale not in html, f"index.html 仍残留 {stale!r}（组件应已迁到插件 quick-cmd）"
+    for stale in ("cmdPalette", "cmdBtn", "cmdList", "toggleCmdPalette"):
+        assert stale not in html, f"index.html 仍残留 {stale!r}（元件应已归插件）"
 
     # 旧组件文件必须已经不在了（404 = 删干净；200 说明只是改了引用没删文件）
     status, _ = _get(base, "/static/js/components/cmdpalette.js")
@@ -257,7 +334,17 @@ def test_package_has_no_leftovers(server):
     assert status == 200
     assert "cmdpalette" not in ui
 
-    # 命令面板整块 CSS 也已随组件迁出
+    # 样式基元仍在宿主（外观的同一份真相；插件来去都靠它）
     status, css = _get(base, "/static/css/components.css")
     assert status == 200
-    assert ".cmd-palette" not in css, "components.css 仍残留命令面板样式"
+    for needed in (".cmd-palette", ".cmd-palette-header", ".cmd-item", ".cmd-item-key", ".cmd-empty"):
+        assert needed in css, f"components.css 丢了组件样式基元 {needed!r}（不该为插件改动）"
+
+    status, sidebar_css = _get(base, "/static/css/sidebar.css")
+    assert status == 200
+    assert ".sidebar-foot" in sidebar_css, "sidebar.css 丢了 .sidebar-foot（不该为插件改动）"
+
+    # 面板清单不再描述这个已迁出的面板（schema 要鉴权，别把它当成公开接口）
+    status, schema = _get(base, "/api/ui/schema", server.token)
+    assert status == 200
+    assert "cmdPalette" not in schema

@@ -990,7 +990,6 @@ async def ui_schema():
     schema["ui"] = {
         "tool_cards": _tool_cards(),
         # 面板清单：前端据此后端驱动地决定挂载哪些面板
-        # （快速命令面板已迁出为客户端插件 quick-cmd，不再由包内描述）
         "panels": [
             {"id": "sessions", "label": "会话"},
             {"id": "halo", "label": "光环"},

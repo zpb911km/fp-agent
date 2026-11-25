@@ -1154,6 +1154,99 @@
   white-space: nowrap;
 }
 
+/* ═══════════════════════════════════════════════════════════════
+   命令面板 v2
+   ═══════════════════════════════════════════════════════════════ */
+.cmd-palette {
+  background: var(--bg-primary);
+  border: 2px solid var(--border);
+  border-bottom: none;
+  max-height: 280px;
+  overflow-y: auto;
+  margin: 0 14px;
+  box-shadow: 0 -2px 0 0 var(--shadow-color), var(--shadow-brutal-sm);
+  position: relative;
+  z-index: 5;
+  animation: cmdSlideIn 0.12s ease-out;
+}
+@keyframes cmdSlideIn {
+  from { opacity: 0; transform: translateY(-8px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+.cmd-palette-header {
+  padding: 10px 14px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 1.5px;
+  border-bottom: 2px solid var(--border);
+  background: var(--bg-secondary);
+  user-select: none;
+}
+
+.cmd-palette-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.cmd-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  min-height: var(--touch-min);
+  cursor: pointer;
+  touch-action: manipulation;
+  border-bottom: 1px solid rgba(61,61,61,0.2);
+  transition: background 0.08s, border-color 0.08s;
+  border-left: 3px solid transparent;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.cmd-item:last-child { border-bottom: none; }
+.cmd-item:active {
+  background: var(--accent-soft);
+  transform: scale(0.985);
+}
+.cmd-item:hover,
+.cmd-item.highlighted {
+  background: var(--accent-soft);
+  border-left-color: var(--accent);
+  padding-left: 11px;
+}
+
+.cmd-item-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+.cmd-item-key {
+  font-weight: 700;
+  color: var(--accent);
+  font-size: 0.95em;
+  flex-shrink: 0;
+}
+.cmd-item-desc {
+  font-size: 0.76em;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cmd-empty {
+  padding: 28px 14px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 0.82em;
+}
+
+/* ═══════════════════════════════════════════════════════════════
    输入提示 v2
    ═══════════════════════════════════════════════════════════════ */
 .input-hint {
@@ -1613,6 +1706,7 @@ html[data-input-mode="touch"] .hint-busy:not([hidden]) { display: inline; }
 
   .topbar { padding: 8px 20px; padding-top: calc(8px + var(--safe-top)); }
   .input-wrapper { padding: 12px 20px 10px; }
+  .cmd-palette { margin: 0 20px; }
   .input-hint { padding: 4px 20px calc(4px + var(--safe-bottom)); }
 
 }

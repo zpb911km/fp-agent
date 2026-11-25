@@ -101,9 +101,6 @@
       <!-- #227：初始不放静态「加载中...」文本——等待态一律由 LoadingState 渲染，
            否则 spinner 与这句旧文案会在同一容器里上下并存（用户报的"新旧两种提示"） -->
       <div class="sidebar-body" id="sessionsList"></div>
-
-      <!-- 快速命令入口不在这里：由客户端插件 quick-cmd 自行挂载
-           （{DATA}/private/addons/quick-cmd/；插件缺席则整块不存在） -->
     </aside>
     <!-- 窄屏抽屉遮罩（点击关闭侧边栏） -->
     <div class="sidebar-scrim" id="sidebarScrim" hidden></div>
@@ -169,7 +166,6 @@
             ➤
           </button>
         </div>
-        <!-- 快捷命令浮层不在这里：由插件 quick-cmd 插到本 .input-area 内、.input-hint 之前 -->
         <div class="input-hint">
           <!-- Enter 的语义按环境切换（core/env.js 判定，CSS 二选一）：
                桌面有 Shift → Enter 发送；触屏无 Shift → Enter 换行、➤ 发送 -->

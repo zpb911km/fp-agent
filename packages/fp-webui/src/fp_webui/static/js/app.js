@@ -45,7 +45,7 @@ document.addEventListener('DOMContentLoaded', function() {
   document.getElementById('sidebarScrim').addEventListener('click', closeSessions);
 
   // ESC 关闭会话模态框
-  // （命令面板的 Esc 归客户端插件 quick-cmd 自己处理——它有自己的开合状态）
+  // （宿主只管自己的浮层：别的所有者若也有 Esc 语义，由它自己在捕获阶段先处理）
   document.addEventListener('keydown', function(e) {
     if (e.key === 'Escape') {
       closeSessions();

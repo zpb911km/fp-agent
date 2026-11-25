@@ -125,6 +125,17 @@
   .fp-spin-box, #refreshBtn .refresh-icon.spinning { animation: none; }
 }
 
+/* ── 底部功能区（原顶栏 6 钮中的 4 个收纳于此） ── */
+.sidebar-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px;
+  flex-shrink: 0;
+  border-top: 2px solid var(--border);
+}
+.sidebar-foot .side-btn { flex: 1 1 40%; min-width: 0; }
+
 /* ── 侧边栏按钮（视觉继承 .topbar-btn，见 tokens 变量） ── */
 .side-btn {
   display: inline-flex;

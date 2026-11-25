@@ -83,8 +83,9 @@ export function sendMessage() {
 }
 
 // ── 键盘 ──
-// 快捷命令面板的 Ctrl+/、方向键导航、Enter 选中、Esc 关闭全部归客户端插件
-// quick-cmd 处理（它在 document 捕获阶段接管，先于本函数）。
+// 本函数只负责自己这层的语义：Enter/Shift+Enter。
+// 别的所有者（比如某个可选面板）若也要用 Ctrl+/、方向键、Esc，由它自己在
+// 捕获阶段先处理；宿主不假设谁在监听，也不替谁留分支。
 export function handleKeyDown(event) {
 
   // Enter 的语义取决于有没有 Shift 键（见 core/env.js）：
