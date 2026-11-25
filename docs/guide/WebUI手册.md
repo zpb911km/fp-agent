@@ -686,6 +686,18 @@ promote/share/审查全假设单文件 py，`ext_scanner` 只扫 `.py`，把插�
 `localStorage`、不实时同步。**不要把插件放进 `static/`**——那会被分发出去，
 且 `?_t=` 改写会漏掉子模块。
 
+**范例插件 `deepseek-price`**（`~/.local/share/fp/private/addons/deepseek-price/`，
+自带 `README.md` 即协议参考）：模型徽章 `#modelBadge` 显示 deepseek 系模型时，
+在它**右侧**标注当前是峰价还是谷价。它把上面每一条契约都落成了可运行代码——
+`activate`/`deactivate` 幂等且完整可逆（元素、自注入 `<style>`、观察器、定时器一并撤）、
+`insertBefore(el, badge.nextSibling)` 精确落位、`MutationObserver` 跟随徽章文本、
+`fetch(new URL('./holidays.json', import.meta.url))` 读自带数据文件、纯逻辑外置
+`peak.js` 可脱离浏览器单测、留 `window.__fp_price` 测试接缝、**不订阅任何 WS 事件**。
+峰谷判据取自官方定价页原文（工作日 UTC 01:00-04:00 / 06:00-10:00 为峰，
+即北京 09:00-12:00 / 14:00-18:00；其余含周末与法定节假日全天为谷，谷价单价为峰价一半），
+节假日表是数据文件、缺年份会在 tooltip 显式告警而非静默。回归见
+`tests/e2e/test_price_indicator_e2e.py`（4 例，其中一条内部逐点切 9 个冻结时钟时点验峰谷边界）。
+
 ---
 
 ## 6. WebSocket 协议
