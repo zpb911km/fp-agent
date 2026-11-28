@@ -6,13 +6,47 @@
 // @ts-nocheck
 
 import { copyMsgContent, toggleToolRow, buildThinkBlock, renumberLiveMessages } from './messages.js';
+// setLiveMsgIndex 住在 state.js（编号状态），**不**在 messages.js。写错模块名不会
+// 在运行时报错，而是在 ESM 链接期直接 SyntaxError → 整个模块图不加载、页面白屏
+// 卡死（2026 实测事故）。改动本行后务必跑 tests/test_js_imports.py。
+import { setLiveMsgIndex } from './state.js';
 import { renderMarkdown, renderMath } from './markdown.js';
+import { appendRunningToolRow } from './tools.js';
 import { scrollToBottom } from './scroll.js';
 import { escapeHtml } from './util.js';
 
+// ── system 卡片折叠 ──
+// 为什么默认折叠：role=system 的消息在消息流里是**元信息**而不是对话——compact
+// 摘要携带着整段被压掉的历史（动辄上千字）、原始 system prompt / 人格设定更长、
+// repair 合成消息也一样。它们全展开时把真正的问答挤出屏幕，翻历史得先划过一整屏
+// 机器话。折叠成一行「▸ System + 预览 + 字数」，需要时点开即可（交互与工具行/
+// 思考块同一套心智：三角指示 + 点头部切换）。
+const SYS_PREVIEW_MAX = 60;
+
+/** system 正文 → 单行预览：压缩空白后截断（首行常是空行或半句话，按全文取更稳） */
+function sysPreview(text) {
+  var s = String(text || '').replace(/\s+/g, ' ').trim();
+  return s.length > SYS_PREVIEW_MAX ? s.slice(0, SYS_PREVIEW_MAX) + '…' : s;
+}
+
+/** 点/回车切换 system 卡片开合（监听挂在 .sys-head 上，this = 头部元素） */
+function toggleSysCard() {
+  var card = this.closest('.sys-msg');
+  if (!card) return;
+  var collapsed = card.classList.toggle('collapsed');
+  this.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+}
+
 // ── 会话历史 ──
 
-export function renderHistoryMessages(sid, messages) {
+/** @param {string} sid
+ *  @param {Array} messages  形状与 /messages 一致（含 index 权威编号）
+ *  @param {{live?: boolean}} [opts] live=true 表示这份 messages 是**在途快照**
+ *    （messages?include_live=1：落盘历史 + 未落盘的本轮，同一编号体系）。
+ *    差异只有两处：末尾可能有一条 streaming=true 的在途助手条目（打标记供
+ *    stream.adoptStreamCard 接管），以及存在「已调用但还没结果」的工具调用
+ *    （要建运行中的行并登记，否则随后的 tool_result 找不到宿主）。 */
+export function renderHistoryMessages(sid, messages, opts) {
   var container = document.getElementById('messagesContainer');
   if (!container) return;
   // 历史块先建在 DocumentFragment 里，最后一次性插到容器最前（见函数末尾）。
@@ -34,6 +68,25 @@ export function renderHistoryMessages(sid, messages) {
   //（tool 消息本身只有返回值；调用参数存在对应 assistant.tool_calls 里）
   var toolNameMap = {};
   var toolArgsMap = {};
+  // 已有结果的 tool_call_id：快照里「有调用、无结果」的那些才是**在途**调用
+  var resolvedIds = {};
+  messages.forEach(function(msg) {
+    if (msg.role === 'tool' && msg.tool_call_id) resolvedIds[msg.tool_call_id] = true;
+  });
+  // 在途工具调用：本轮还在跑，随后的 tool_result 事件要落在这张行上
+  var pendingRunning = [];
+  /* ⚠️ 已知残留（未修，机制已确认）：tool 消息**落进 transcript 时不发任何事件**，
+     它的完成态只由 tool_result 事件表达。而 tool_result 的 seq 是在 `io.tool_result()`
+     那一刻分配的，tool 消息却要等 result 门/插件钩子若干 await 之后才 append。快照
+     若正好取在这段窗口里（seq 已含 tool_result、消息尚未提交），该事件会被去重器当
+     「≤ 快照游标」丢掉，于是这张运行中的行再没有任何事件能把它标成完成——它会一直
+     显示「运行中…」到下一次重连/刷新为止（那时 tool 消息已进 transcript，快照就对了）。
+     影响面：一次视觉停滞，不丢内容、不串消息。彻底修法在源头——**tool 消息提交后
+     补发一个事件**（或让 tool_result 在提交之后发布），属 core 工具环排序，不在本次
+     改动范围内，故此处只登记机制。 */
+  // 真正落地的在途工具行数：它们已经烧进了「顺延 index」，liveMsgIndex 必须
+  // 同步推过这些号（见函数末尾编号基准处），否则下一个实时工具行会撞号。
+  var runningRows = 0;
   messages.forEach(function(msg) {
     if (msg.tool_calls && msg.tool_calls.length > 0) {
       msg.tool_calls.forEach(function(tc) {
@@ -63,19 +116,35 @@ export function renderHistoryMessages(sid, messages) {
 
     var msgDiv = document.createElement('div');
 
-    // ── system 消息（如 compact 摘要）：特殊渲染，不显示回溯按钮 ──
+    // ── system 消息（compact 摘要 / 原始 system prompt / repair 合成）：默认折叠 ──
+    // 不显示回溯按钮（system 不计入 /back 索引）。折叠态只占一行，点头部展开。
     if (msg.role === 'system') {
-      msgDiv.className = 'msg';
+      var sysText = String(msg.content || '');
+      msgDiv.className = 'msg sys-msg collapsed';
       msgDiv.innerHTML =
-        '<div class="msg-avatar tool" aria-hidden="true">📋</div>' +
+        '<div class="msg-side">' +
+          '<div class="msg-avatar tool" aria-hidden="true">📋</div>' +
+        '</div>' +
         '<div class="msg-body">' +
-          '<div class="msg-header">' +
+          '<div class="msg-header sys-head" role="button" tabindex="0" aria-expanded="false">' +
+            '<span class="sys-arrow" aria-hidden="true">▸</span>' +
             '<span class="msg-author tool">System</span>' +
+            '<span class="sys-preview">' + escapeHtml(sysPreview(sysText)) + '</span>' +
+            '<span class="sys-count">' + sysText.length + ' 字</span>' +
           '</div>' +
-          '<div class="msg-content" style="font-size:0.85em;color:var(--text-dim);font-style:italic;white-space:pre-wrap">' +
-            escapeHtml(msg.content || '') +
-          '</div>' +
+          '<div class="msg-content sys-body">' + escapeHtml(sysText) + '</div>' +
         '</div>';
+      var sysHead = msgDiv.querySelector('.sys-head');
+      if (sysHead) {
+        sysHead.addEventListener('click', toggleSysCard);
+        // 键盘可达：Enter/Space 与点击等价（role=button 必须配键盘语义）
+        sysHead.addEventListener('keydown', function(e) {
+          if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
+            e.preventDefault();
+            toggleSysCard.call(this);
+          }
+        });
+      }
       group.appendChild(msgDiv);
       frag.appendChild(group);
       return;
@@ -191,6 +260,27 @@ export function renderHistoryMessages(sid, messages) {
         if (msg.tool_calls && msg.tool_calls.length > 0 && !msg.content) {
           contentEl.classList.add('stream-pending');
         }
+        // 在途条目（快照专有）：打标给 stream.adoptStreamCard 接管，后续 chunk
+        // 才能续进这张卡而不是另建一张；正文还没到就先把空内容区藏起来。
+        if (msg.streaming) {
+          msgDiv.dataset.fpStreaming = '1';
+          if (!msg.content) contentEl.classList.add('stream-pending');
+        }
+        // 有调用无结果 = 这条工具还在跑：建「运行中」行并登记进 toolCardMap，
+        // 随后第一个 tool_result 才能接上（否则 addToolResult 找不到宿主直接丢弃）。
+        if (opts && opts.live && msg.tool_calls && msg.tool_calls.length > 0) {
+          msg.tool_calls.forEach(function(tc) {
+            var cid = tc && tc.id;
+            if (!cid || resolvedIds[cid]) return;
+            var fn = tc.function || {};
+            pendingRunning.push({
+              host: _histToolHost,
+              name: fn.name || 'Tool',
+              args: fn.arguments,
+              callId: cid
+            });
+          });
+        }
       } else {
         // user 消息：宿主作废。历史被截断（tool 消息的助手卡片缺失）时，孤儿工具行
         // 只能走裸行兜底——若沿用更早轮次的卡片，就会挂到**别人的**卡片里（错挂）。
@@ -213,6 +303,20 @@ export function renderHistoryMessages(sid, messages) {
     frag.appendChild(group);
   });
 
+  // ── 在途工具行（快照专有）：落在宿主卡片内部的末尾 ──────────────
+  // 索引 = 「已出现的最大 index」之后按 tool_calls 顺序顺延：这些调用的 role=tool
+  // 消息还没落进 transcript，前端只能这样推（与后端 _entries_from_raw 的
+  // non_system_idx 递增口径一致）。
+  if (pendingRunning.length > 0) {
+    var maxIdx = 0;
+    messages.forEach(function(m) { if (m.index != null && m.index > maxIdx) maxIdx = m.index; });
+    pendingRunning.forEach(function(it, k) {
+      if (!it.host || !frag.contains(it.host)) return;
+      var row = appendRunningToolRow(it.host, it.name, it.args, it.callId, maxIdx + 1 + k);
+      if (row) runningRows++;
+    });
+  }
+
   // ── 落位：历史永远锚定容器最前 ────────────────────────────
   // 语义上历史是「更早的内容」，而实时卡片/系统提示一律 appendChild（更晚）。
   // 只要落位是 insertBefore(firstChild)，顺序就与「REST 何时返回、期间谁插了
@@ -231,6 +335,13 @@ export function renderHistoryMessages(sid, messages) {
     if (messages[m].index != null) { base = messages[m].index; break; }
   }
   renumberLiveMessages(base);
+
+  // 在途工具行已经占用了 base+1 … base+k 这 k 个位置（它们的 role=tool 消息还
+  // 没落进 transcript，后端 _entries_from_raw 会按 non_system_idx 顺延发号，
+  // 与我们烧进行的号码同一口径）。renumberLiveMessages 把 liveMsgIndex 停在
+  // base，不推过这 k 个的话，下一个实时工具行会从 base+1 重新数起 → 徽章撞号，
+  // 「↩ 回溯」指向错误位置（比不编号更坏：会丢内容）。
+  if (runningRows > 0) setLiveMsgIndex(base + runningRows);
 
   // 批量渲染公式
   if (allRendered.length > 0) {

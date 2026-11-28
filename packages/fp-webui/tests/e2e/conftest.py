@@ -285,5 +285,11 @@ def page(server, browser, errlog):
             f"status={pg.locator('#connectionStatus').inner_text()!r} "
             f"console={errlog['console'][-5:]} pageerr={errlog['pageerror'][-3:]}"
         ) from None
+    # 等「视图核对完毕」（html[data-fp-restore="done"]，见 features/history.js）。
+    # 遮罩消失只代表登录 POST 成功，此刻连上 ws 后的快照/历史还在路上，落地时会
+    # 整体重建视图（clearUI）——用例若在这窗口里注入事件，渲染出的东西会被随后的
+    # 重建抹掉，表现为「明明 dispatch 了却查不到元素」（#257 实测：连跑必错、单跑偶尔过）。
+    # 注入走的是 window.__fp_dispatch，不经过 onRaw，绕不过 snapGate，只能等这个信号。
+    expect(pg.locator('html[data-fp-restore="done"]')).to_have_count(1, timeout=20000)
     yield pg
     ctx.close()

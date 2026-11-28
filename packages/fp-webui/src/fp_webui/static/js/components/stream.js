@@ -5,7 +5,7 @@
    ═══════════════════════════════════════════════════════════ */
 // @ts-nocheck
 
-import { setToolContainerEl } from './state.js';
+import { setToolContainerEl, messagesEl } from './state.js';
 import { scrollToBottom } from './scroll.js';
 import { addAssistantMessage, buildThinkBlock } from './messages.js';
 import { removeThinking } from './thinking.js';
@@ -46,6 +46,20 @@ export function endStreamTurn() { _turnSeq++; }
 
 /** 现存流式轮是否属于当前这一轮（命令轮没有 llm_start，会撞上上一轮的残留） */
 function isCurrentTurnRound() { return !!_stream && _stream.turnSeq === _turnSeq; }
+
+/* ── 偏移对齐（重连快照与增量帧的拼接缝）──────────────────────────
+   后端每批正文/思考事件都带 ofs = 该批首字符在本轮文本里的偏移（轮内从 0 起）。
+   重连快照已经把「截至某偏移的文本」整体渲染过了，随后到达的批次可能整批或
+   部分已被包含——不裁就会把同一段文字追加第二遍（重连后最典型的"内容重复"）。
+   返回本批中**尚未计入**的尾部；空串 = 整批重复，调用方直接丢弃。
+   保守边界：已知偏移大于本地长度（本页错过了批次）时不裁、照单追加——
+   llm_end/done 的终稿会整段覆盖，宁可短暂错位也不丢字。 */
+function trimByOffset(text, ofs, curLen) {
+  if (typeof ofs !== 'number' || !text) return text;
+  if (ofs + text.length <= curLen) return '';        // 整批已包含
+  if (ofs < curLen) return text.slice(curLen - ofs);  // 裁掉已包含的前缀
+  return text;
+}
 
 export function startStreamRound() {
   finalizeStreamRound(); // 上一轮残留兜底（flush + 终渲染）
@@ -116,10 +130,12 @@ function foldThinkEl(s) {
   stopThinkTicker(s);
 }
 
-export function streamThinkToken(token) {
+export function streamThinkToken(token, ofs) {
   // 空 token 不是思考内容：provider 常在流首/无思考轮发空帧（reasoning_content=""）。
   // 若照单全收，会在没有思考的轮次里凭空长出「思考 0 字」空块——折叠后留一行噪音，
   // 且把「是否已建块」这个状态误置，后续真实正文到达时折叠的就是这个假块。
+  if (!token) return;
+  token = trimByOffset(token, ofs, _stream ? _stream.thinkText.length : 0);
   if (!token) return;
   if (!_stream) startStreamRound();
   if (!_stream.thinkEl) {
@@ -159,10 +175,13 @@ export function streamThinkToken(token) {
   }, THINK_FLUSH_MS);
 }
 
-export function streamContentChunk(chunk) {
+export function streamContentChunk(chunk, ofs) {
   // 空正文不是「正文已到」：provider 会在思考中途发空 content 帧，照单全收会让
   // 思考栏在思考仍在进行时就被折叠（用户看到的就是「思考栏没展开/提前收起」）。
   // 只让步进真实文本的 chunk 承担折叠与建卡。
+  if (!chunk) return;
+  // 偏移对齐（见 trimByOffset）：快照已渲染过这截前缀就不再追加第二遍。
+  chunk = trimByOffset(chunk, ofs, _stream ? _stream.contentText.length : 0);
   if (!chunk) return;
   // 迟到帧防御（见 _sealedTexts 注释）：本轮还没有任何正文字，且这批文本正是
   // **某个已落定轮次**全文的**尾段** → 它是那一轮的末批 token，丢掉即可。
@@ -275,5 +294,63 @@ export function detachStreamDom() {
   // 容器已清空：历史会由 REST 重拉权威渲染，旧轮次的正文字不再作判据
   // （留着会把新一轮首帧误判成迟到帧——虽然终渲染能兜住，但没必要冒险）。
   _sealedTexts = [];
+}
+
+/** 快照重建前的**全面**复位（比 detachStreamDom 更彻底）。
+    区别就在「累积文本」：detachStreamDom 故意保留 thinkText/contentText，因为它是
+    「清屏但继续追加」；而重连快照**自带**在途全文（且已渲染进 DOM），若沿用旧累积，
+    下一批 chunk 会接在旧文本后面 → 正文凭空多出一截（重连后最典型的"内容重复"）。
+    故这里连累积一起丢掉、并推进轮次序号：本页所有旧卡片就此作废，归属重判。 */
+export function resetStreamEpoch() {
+  if (_stream) {
+    if (_stream.thinkTimer) { clearTimeout(_stream.thinkTimer); _stream.thinkTimer = null; }
+    if (_stream.contentTimer) { clearTimeout(_stream.contentTimer); _stream.contentTimer = null; }
+    stopThinkTicker(_stream);
+  }
+  _stream = null;
+  _sealedTexts = [];
+  _turnSeq++;
+}
+
+/** 把快照里「还在写」的那张卡接管为本轮流式卡（快照与后续 chunk 的拼接点）。
+    快照的 messages 末尾可能有一条 streaming=true 的助手条目（正文/思考已累计到
+    某一偏移，但本轮还没结束）。它已经由 renderHistoryMessages 画成普通卡片，
+    若撒手不管，后续 chunk 会因 `_stream` 为空而**另建**一张卡——用户看到同一条
+    回复裂成两张。这里把它挂回 `_stream`，正文/思考的累积从快照给的长度起算，
+    于是 ofs 裁剪与终渲染都落在同一张卡上。 */
+export function adoptStreamCard(opts) {
+  opts = opts || {};
+  var card = messagesEl.querySelector('[data-fp-streaming]');
+  if (!card) return false;
+  var contentEl = card.querySelector('.msg-content');
+  if (!contentEl) return false;
+  // 选择器必须与 buildThinkBlock 产出的类一致（.think-msg）。写成不存在的旧名
+  // 会**恒取不到**：后续 think_token 于是认为「还没有思考块」，在同一张卡里再
+  // build 一个空块插进去 —— 快照的思考内容旁边凭空多一块，正是本次要消灭的
+  // 双份渲染。
+  var thinkEl = card.querySelector('.think-msg');
+  var content = opts.content || '';
+  _stream = {
+    turnSeq: _turnSeq,
+    thinkStart: Date.now(),
+    thinkText: opts.thinking || '',
+    thinkEl: thinkEl,
+    thinkTimer: null, thinkTicker: null,
+    // 折叠只由「正文是否已到」决定，与实时路径同一规则（正文前展开、正文流式
+    // 时折叠）。无脑折叠会让「仍在思考」显示成「思考 Xs」已完结，而时长定格在
+    // 接管那一刻。
+    foldAt: (thinkEl && content) ? Date.now() : 0,
+    contentText: content,
+    contentEl: contentEl, contentTimer: null,
+    closed: false
+  };
+  // 后续工具行挂进这张卡（与实时路径同构：一张助手卡 = 一轮的宿主）
+  setToolContainerEl(card.querySelector('.msg-body'));
+  if (thinkEl) {
+    if (content) thinkEl.classList.add('collapsed');
+    renderThinkStatus(_stream);
+    if (!content) startThinkTicker(_stream);   // 仍只有思考：时长照走，别冻住
+  }
+  return true;
 }
 

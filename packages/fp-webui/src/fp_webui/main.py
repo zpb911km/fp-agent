@@ -139,13 +139,26 @@ class SessionRuntime:
         旧实现读 `getattr(io, "_pending_reply")`（单数旧字段），而 io 早已重构为
         `_pending_replies: dict`，恒返 None → 恒 False → 重连后 ask 卡片只能
         降级成 placeholder。见 fp_webui/protocol.py 协议契约。
+
+        `is_run_active` 与 `processing` 的口径不同（见下），前端**必须**用前者
+        判断「要不要取在途快照」：本模块的 is_running 只覆盖经 SessionRuntime
+        登记的轮（WS 直发 / reload 续接），而唤醒轮（后台任务终态、邻居消息、
+        排队消费）由 portal 内部起，根本没有 active_task——只认 processing
+        就会在真忙时答「空闲」。
         """
         io = self.current_io
         pending: Any = None
         if io is not None and hasattr(io, "pending_ask_snapshot"):
             pending = io.pending_ask_snapshot()
+        run_active = False
+        try:
+            run_active = bool(portal.run.status.is_run_active)
+        except Exception:
+            run_active = self.is_running
         return {
-            "processing": self.is_running,
+            "processing": self.is_running or run_active,
+            # 权威「有没有一轮在跑」（含命令轮与唤醒轮，见 agent.is_run_active）
+            "is_run_active": run_active,
             # dict = 等待中的 ask 元数据（v2 对象恢复）；无则 False 保持旧布尔语义
             "pending_ask": pending if pending is not None else False,
         }
@@ -1101,53 +1114,41 @@ async def delete_session_endpoint(session_id: str):
     return {"status": "deleted", "session_id": session_id}
 
 
-@app.get("/api/sessions/{session_id}/messages")
-async def get_session_messages(session_id: str) -> dict[str, Any]:
+def _current_session_id_safe() -> str:
+    """当前会话 id（实例未开/未就绪 → ""，不抛）"""
+    try:
+        return str(portal.run.status.session_id or "")
+    except Exception:
+        return ""
+
+
+def _run_active_safe() -> bool:
+    """是否有一轮在跑（权威口径：含命令轮与唤醒轮；未就绪 → False）"""
+    try:
+        return bool(portal.run.status.is_run_active)
+    except Exception:
+        return False
+
+
+def _empty_live_block() -> dict[str, Any]:
+    """无消息时的 live 块（形状恒定，前端不必判空）"""
+    return {
+        "seq": event_bus.current_seq,
+        "processing": _run_active_safe(),
+        "streaming": None,
+        "queued": _pending_human_inputs(),
+    }
+
+
+def _entries_from_raw(raw: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    """原始消息 → 带 index 的条目（唯一编号规则：只对非 system 编号）
+
+    与 ConversationState.get_non_system_messages() / /back 的索引体系一致：
+    compact 摘要、原始 system prompt、repair 出的孤儿 tool 消息都不计索引。
     """
-    获取指定会话的完整消息列表（直接读文件，不修改 Agent 状态）。
-
-    ⚠️ index = 非 system 消息的 1-based 索引（与 /back 命令的索引体系一致）。
-    跳过 role=system 的消息（如 compact 产生的摘要），因为 /back 命令
-    使用的是 get_non_system_messages()，两类 system 消息不计入：
-      1. 原始 system prompt
-      2. compact 产生的摘要 system 消息
-      3. repair_tool_ordering 转化的孤儿 tool 消息
-    """
-    path = portal.ctl.sessions.path(session_id)
-    if not os.path.exists(path):
-        # 会话可能只存在于内存、尚未落盘（首登 / 刚新建 / 尚无消息）。此时
-        # `connected` 已把 session_id 告诉前端，前端据此回拉历史——对它而言
-        # "还没有消息"是**合法状态**而非错误，返 404 只会在浏览器控制台留一条
-        # 无法抑制的 Failed to load resource。故返空列表，语义为
-        # "该会话当前没有消息"。
-        return {
-            "session_id": session_id,
-            "total": 0,
-            "non_system_count": 0,
-            "messages": [],
-        }
-
-    messages: list[dict[str, Any]] = []
-    with open(path, encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                msg: dict[str, Any] = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if msg.get("__meta__"):
-                continue
-            messages.append(msg)
-
-    # ── 只对非 system 消息编号（与 ConversationState.back() 的索引规则一致） ──
-    # ConversationState.get_non_system_messages() 只返回 role != "system" 的消息，
-    # 所以 compact 后产生的 system(摘要) 消息不计入索引。
-    # 如果按文件全部消息编号，compact/resume 后前端 data-index 与后端索引会错位。
     result: list[dict[str, Any]] = []
-    non_system_idx = 0  # 只对非 system 消息的 1-based 索引
-    for msg in messages:
+    non_system_idx = 0
+    for msg in raw:
         role = msg.get("role", "")
         entry = {
             "index": None,  # system 消息 index 为 None
@@ -1163,13 +1164,163 @@ async def get_session_messages(session_id: str) -> dict[str, Any]:
             non_system_idx += 1
             entry["index"] = non_system_idx
         result.append(entry)
+    return result, non_system_idx
 
-    return {
+
+def _live_stream_published() -> dict[str, Any] | None:
+    """在途流式的已发布累计（无在途 → None）
+
+    通道取自 portal.run.active_io —— 它可能是 WebUI 自己起的轮，也可能是
+    唤醒轮（后台任务/邻居消息），后者本模块没有引用，只有 portal 知道。
+    """
+    try:
+        io = portal.run.active_io
+    except Exception:
+        return None
+    fn = getattr(io, "live_stream_published", None)
+    if fn is None:
+        return None
+    try:
+        snap = fn()
+    except Exception:
+        return None
+    if not snap.get("content") and not snap.get("thinking"):
+        return None
+    return snap
+
+
+def _pending_human_inputs() -> list[str]:
+    """排队中（尚未被环顶消费）的人类消息 → 重连后重建 ⏳ 气泡用
+
+    走接口组正门（``portal.run.pending_human_inputs``）：本层不许直接碰
+    ``fp_core.core``（`test_api_surface.py::test_frontend_import_whitelist` 会拦）。
+    """
+    try:
+        return portal.run.pending_human_inputs
+    except Exception:
+        return []
+
+
+@app.get("/api/sessions/{session_id}/messages")
+async def get_session_messages(session_id: str, include_live: int = 0) -> dict[str, Any]:
+    """
+    获取指定会话的完整消息列表。
+
+    两种数据来源，**同一套编号规则、同一套渲染**（前端只认 index 不信自增）：
+      · include_live=0（默认）：直接读落盘文件，不碰 Agent 状态。
+      · include_live=1：当前会话改读**内存 transcript**，并在末尾追加
+        「本轮在途」的条目（正在流式生成的助手消息）。为什么不读文件：会话
+        在轮次结束前不落盘，文件里没有本轮——忙时重连只能靠事件流重演，而
+        事件是增量命令，重放半截就错配（丢帧/双渲染/编号偏移）。内存
+        transcript 本身是一份**完整消息列表**，形状与文件行一致，于是
+        「已落盘的历史」与「未落盘的本轮」可以用同一套编号与渲染路径画出来。
+
+    返回的 `live` 块（仅 include_live=1）：
+      seq       —— 取快照那一刻的总线序号。前端据此把本地 lastSeq 对齐，
+                   快照之后到达的帧才接得上（≤ seq 的帧都已包含在快照里）。
+      processing—— 是否有一轮在跑（portal.run.status.is_run_active，含唤醒轮）。
+      streaming —— {index, content_ofs, think_ofs}：在途正文卡片的索引与
+                   已计入的字符偏移。随后到达的 chunk/thinking_content 帧
+                   各带 ofs，前端裁掉快照已包含的前缀即可无缝续接。
+      queued    —— 排队中的人类消息（前端重建 ⏳ 气泡，消费时照常转正）。
+
+    ⚠️ index = 非 system 消息的 1-based 索引（与 /back 命令的索引体系一致）。
+    跳过 role=system 的消息（如 compact 产生的摘要），因为 /back 命令
+    使用的是 get_non_system_messages()，两类 system 消息不计入：
+      1. 原始 system prompt
+      2. compact 产生的摘要 system 消息
+      3. repair_tool_ordering 转化的孤儿 tool 消息
+    """
+    raw: list[dict[str, Any]] | None = None
+    live_block: dict[str, Any] | None = None
+
+    # ── 在途快照（仅在「就是当前会话」时可选）──
+    # 整个函数体无 await：读内存/读文件都是同步的，所以「transcript 切片 +
+    # 在途累计 + current_seq」三者取自同一时刻，不会出现「快照内容与游标
+    # 不同步」的竞态。
+    if include_live and session_id == _current_session_id_safe():
+        try:
+            raw = [m for m in portal.run.transcript if not m.get("__meta__")]
+        except Exception:
+            raw = None
+
+    if raw is None:
+        path = portal.ctl.sessions.path(session_id)
+        if not os.path.exists(path):
+            # 会话可能只存在于内存、尚未落盘（首登 / 刚新建 / 尚无消息）。此时
+            # `connected` 已把 session_id 告诉前端，前端据此回拉历史——对它而言
+            # "还没有消息"是**合法状态**而非错误，返 404 只会在浏览器控制台留一条
+            # 无法抑制的 Failed to load resource。故返空列表，语义为
+            # "该会话当前没有消息"。
+            return {
+                "session_id": session_id,
+                "total": 0,
+                "non_system_count": 0,
+                "messages": [],
+                **({"live": _empty_live_block()} if include_live else {}),
+            }
+
+        raw = []
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    msg: dict[str, Any] = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if msg.get("__meta__"):
+                    continue
+                raw.append(msg)
+
+    result, non_system_idx = _entries_from_raw(raw)
+
+    if include_live:
+        # ── 在途流式正文：追加成一条「还在写」的助手条目 ──
+        # 它尚未落进 transcript（llm_end 后由 agent 追加），故不占 non_system_count；
+        # 编号留给它将要得到的那个位置（count+1），前端据此把后续正文接在它身上。
+        streaming_entry: dict[str, Any] | None = None
+        stream_index: int | None = None
+        snap = _live_stream_published()
+        if snap is not None:
+            non_system_idx += 1
+            stream_index = non_system_idx
+            streaming_entry = {
+                "index": stream_index,
+                "role": "assistant",
+                "content": snap.get("content", ""),
+                "tool_calls": None,
+                "tool_call_id": None,
+                "reasoning_content": snap.get("thinking") or None,
+                "streaming": True,
+            }
+            result.append(streaming_entry)
+        live_block = {
+            "seq": event_bus.current_seq,
+            "processing": _run_active_safe(),
+            "streaming": (
+                {
+                    "index": stream_index,
+                    "content_ofs": snap.get("content_ofs", 0),
+                    "think_ofs": snap.get("think_ofs", 0),
+                }
+                if snap is not None
+                else None
+            ),
+            "queued": _pending_human_inputs(),
+        }
+
+    payload: dict[str, Any] = {
         "session_id": session_id,
         "total": len(result),
-        "non_system_count": non_system_idx,
+        # 已落盘（含本轮已落定的轮）的非 system 消息数 —— 不含在途那条
+        "non_system_count": non_system_idx - (1 if include_live and live_block and live_block["streaming"] else 0),
         "messages": result,
     }
+    if live_block is not None:
+        payload["live"] = live_block
+    return payload
 
 
 # ════════════════════════════════════════════════════════════
@@ -1363,23 +1514,37 @@ async def websocket_chat(
     token: str | None = Query(None),
     seq: int = Query(0),
     run_id: str = Query(""),
+    live: int = Query(0),
 ):
     """
     WebSocket 流式聊天
+
+    查询参数（重连协商）：
+      seq / run_id — 已消费序号与服务端实例代际（决定能否增量重放）
+      live=1       — 本前端会自己取「在途快照」（?include_live=1），服务端因此
+                     **不发任何重放**，只回 connected 让前端去拉快照。
+                     旧前端不带此参数 → 完全走旧的重放语义（向后兼容）。
 
     连接后，前端可发送 JSON 消息：
       {"type": "message", "content": "你好"}
 
     服务器通过 WebSocket 推送实时事件：
       {"type": "connected", "run_id", "seq", "session_id",
-       "processing", "pending_ask", "replay", "resync", "replay_base", ...}
+       "processing", "is_run_active", "pending_ask", "replay", "resync",
+       "replay_base", "live", ...}
         ← 连接确认 + 运行时快照 + 重放协商
         ← replay=true 时随后紧跟重放缓冲事件（带 seq）
         ← resync=true 表示缓冲溢出/服务端已重启，前端应 REST 全量重拉
         ← replay_base 非 null：随后补发**本轮**（尚未落盘，REST 历史里没有）
           的事件，前端须把 lastSeq 退回该值，否则会被去重器整批丢弃
+        ← live=true：本连接的视图完全由 include_live 快照重建（无重放）。
       {"type": "llm_start", "ts": ...}
       {"type": "llm_end", "content": "...", "has_tool_calls": ..., "tool_names": [...]}
+      {"type": "chunk", "content": "...", "ofs": 1234}
+        ← ofs = 本批首字符在本轮正文里的偏移（轮内从 0 起，stream_end 归零）。
+           重连快照会带回"已包含的前缀长度"，前端据此裁掉重复前缀——这是
+           「快照 + 增量」能无缝拼接的关键，见 onboarding 的 live_stream_published。
+      {"type": "thinking_content", "token": "...", "ofs": 1234}   ← 同上（思考）
       {"type": "tool_call", "name": "...", "args": "..."}
       {"type": "tool_result", "name": "...", "result": "..."}
       {"type": "response", "content": "..."}
@@ -1402,6 +1567,12 @@ async def websocket_chat(
     agent 处理任务（session_runtime）继续运行；重连后续传。
     """
     await websocket.accept()
+
+    # live 参数的规范化：经 FastAPI 注入时是 int(0/1)，但单测/内部直接调用
+    # websocket_chat(...) 时拿到的是 Query 对象（恒真）——那样会让本连接被误判
+    # 成「自带快照」，进而把重放全部掐掉（turn_replay 测试就是这么被抓到的）。
+    # 只认真正的 1，其余一律按旧语义处理。
+    live = 1 if live == 1 else 0
 
     # ── 验证 Token ──
     if not token or not secrets.compare_digest(token, _WEBUI_TOKEN):
@@ -1429,6 +1600,11 @@ async def websocket_chat(
             resync = replay is None  # 缓冲溢出（gap）→ 前端降级 REST 全量重拉
         else:
             resync = True  # 服务端已重启，seq 空间不同，无法重放
+    if live:
+        # live=1（新前端）：重连一律走「取快照 → 整体重建」（见
+        # /api/sessions/{id}/messages?include_live=1），增量重放全部不发——
+        # 快照已覆盖到当下 seq，随后再补一截旧事件只是让前端去重丢弃。
+        replay = None
     will_replay = replay is not None
 
     # ── 本轮重放（新页面 seq=0 / resync 重连）────────────────────────
@@ -1440,7 +1616,7 @@ async def websocket_chat(
     # 因此这批事件不会被去重器丢掉，也不会被当成「全量重放」。
     turn_replay: list[dict[str, Any]] | None = None
     replay_base: int | None = None
-    if session_runtime.is_running and (seq == 0 or resync):
+    if not live and session_runtime.is_running and (seq == 0 or resync):
         base = session_runtime.turn_base_seq
         if base is not None:
             events = event_bus.events_since(base)
@@ -1471,6 +1647,11 @@ async def websocket_chat(
             # 事件。前端必须把本地 lastSeq 退回 replay_base（而不是对齐到 data.seq），
             # 否则这批事件的 seq 全 ≤ lastSeq，会被去重器整批丢掉。
             "replay_base": replay_base,
+            # live=true = 本连接声明「我会自己取在途快照」（?live=1）。此时服务端
+            # 不发任何重放，前端在收到本帧后立刻
+            # GET /api/sessions/{id}/messages?include_live=1 重建整份视图
+            # （历史 + 未落盘的本轮 + 在途正文），并把 lastSeq 对齐快照的 seq。
+            "live": bool(live),
             **session_runtime.snapshot(),
         })
         if replay:

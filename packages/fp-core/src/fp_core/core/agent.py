@@ -1170,6 +1170,10 @@ class Agent:
                 )
 
             assistant_msg = self._conv.add_assistant_message(assistant_msg)
+            # 正文已进 transcript → 通道可作废自己的「在途累计」。时机很关键：
+            # 早于这一步（比如 stream_end 里）会留下一个窗口，期间正文既不在
+            # transcript 也不在累计里，重连快照就整段丢失。
+            self.io.round_committed()
 
             # ── #27 assistant 消息入库后（post — journal 关键缺口，原为零钩子） ──
             await self.lifecycle.emit(

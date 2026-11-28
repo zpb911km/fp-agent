@@ -27,29 +27,12 @@ export function ensureToolContainer() {
   return _toolContainerEl; // addAssistantMessage 内部已更新
 }
 
-// ── 工具行（tool_call_id 驱动匹配，解决并行调用同名工具错乱）──
-// 方案C：降级为嵌在助手卡片内的紧凑行（一轮 = 一张卡）。
-// 运行中展开（实时看参数），完成/失败自动折叠为单行，点击行可再展开。
-export function addToolCall(name, args, tool_call_id) {
-  // 无 tool_call_id 的事件是重复源（WebSocketIO 直发），跳过
-  if (!tool_call_id) return;
-
-  // 已有同名 tool_call_id 的行 → 跳过重复
-  if (toolCardMap[tool_call_id]) return;
-
-  removeThinking();
-
-  // 状态栏
-  var _sb = getSb();
-  setSb({ toolsActive: _sb.toolsActive + 1, toolsTotal: _sb.toolsTotal + 1 });
-  updateStatusBar();
-
-  // ⚠️ 关键修复：tool 消息在后端文件中也占一个索引位置，
-  // 所以 liveMsgIndex 必须递增，否则后续 user/assistant 消息的
-  // 回溯按钮 data-index 会与后端 /back 索引错位（偏差 = tool 消息数）。
-  setLiveMsgIndex(liveMsgIndex + 1);
-  var idx = liveMsgIndex;
-
+// ── 工具行的**构造**（不含插入与索引记账）──
+// 从 addToolCall 拆出来是为了让「重连快照」路径复用同一份模板：历史渲染里
+// 正在跑的工具只有 assistant.tool_calls、还没有 role=tool 结果，同样要建出
+// 运行中的行并登记进 toolCardMap——否则后续 tool_result 事件找不到宿主，
+// addToolResult 直接 return，用户要等整轮落盘（刷新页面）才看得见结果。
+function buildToolRow(name, args, tool_call_id, idx) {
   var prettyArgs = '';
   var parsed = null;
   try {
@@ -62,8 +45,6 @@ export function addToolCall(name, args, tool_call_id) {
   // 折叠态单行的参数预览：紧凑 JSON 截断
   var argsPreview = prettyArgs.replace(/\s+/g, ' ').trim();
   if (argsPreview.length > 80) argsPreview = argsPreview.slice(0, 80) + '…';
-
-  var container = ensureToolContainer();
 
   // ── 参数块：三层链 —— 手写渲染器 → 后端元信息 → JSON 兜底 ──
   //   ① 手写渲染器：某工具需要特殊可视化时才写（registerRenderer）
@@ -90,7 +71,7 @@ export function addToolCall(name, args, tool_call_id) {
   row.dataset.toolName = name;
   row.dataset.toolState = 'running';
   row.dataset.toolCallId = tool_call_id;
-  row.dataset.msgIndex = idx;
+  if (idx != null) row.dataset.msgIndex = String(idx);
   row.dataset.startTime = String(Date.now());
   row.onclick = toggleToolRow;
 
@@ -103,13 +84,52 @@ export function addToolCall(name, args, tool_call_id) {
       '<span class="tool-row-status" data-state="running">运行中…</span>' +
     '</div>' +
     '<div class="tool-row-body">' +
-      '<div class="tool-row-meta">' +
-        '<span class="msg-index-badge standalone">#' + idx + '</span>' +
-        '<button class="backtrack-btn" title="回溯到此位置" data-index="' + idx + '" aria-label="回溯到位置 ' + idx + '">↩ 回溯</button>' +
-      '</div>' +
+      (idx != null ?
+        '<div class="tool-row-meta">' +
+          '<span class="msg-index-badge standalone">#' + idx + '</span>' +
+          '<button class="backtrack-btn" title="回溯到此位置" data-index="' + idx + '" aria-label="回溯到位置 ' + idx + '">↩ 回溯</button>' +
+        '</div>' : '') +
       '<div class="tool-args-block">' + argsBlockHtml + '</div>' +
     '</div>';
+  return row;
+}
 
+/* ── 快照路径：重建「正在运行」的工具行（不记账 liveMsgIndex）──
+   索引由调用方给定（快照里的权威位置），因为它对应的 role=tool 消息还没落进
+   transcript，前端不能自己数。登记进 toolCardMap 是硬要求，见 buildToolRow 注释。*/
+export function appendRunningToolRow(hostBody, name, args, tool_call_id, idx) {
+  if (!tool_call_id || toolCardMap[tool_call_id]) return null;
+  var row = buildToolRow(name, args, tool_call_id, idx);
+  hostBody.appendChild(row);
+  toolCardMap[tool_call_id] = row;
+  return row;
+}
+
+// ── 工具行（tool_call_id 驱动匹配，解决并行调用同名工具错乱）──
+// 方案C：降级为嵌在助手卡片内的紧凑行（一轮 = 一张卡）。
+// 运行中展开（实时看参数），完成/失败自动折叠为单行，点击行可再展开。
+export function addToolCall(name, args, tool_call_id) {
+  // 无 tool_call_id 的事件是重复源（WebSocketIO 直发），跳过
+  if (!tool_call_id) return;
+
+  // 已有同名 tool_call_id 的行 → 跳过重复
+  if (toolCardMap[tool_call_id]) return;
+
+  removeThinking();
+
+  // 状态栏
+  var _sb = getSb();
+  setSb({ toolsActive: _sb.toolsActive + 1, toolsTotal: _sb.toolsTotal + 1 });
+  updateStatusBar();
+
+  // ⚠️ 关键修复：tool 消息在后端文件中也占一个索引位置，
+  // 所以 liveMsgIndex 必须递增，否则后续 user/assistant 消息的
+  // 回溯按钮 data-index 会与后端 /back 索引错位（偏差 = tool 消息数）。
+  setLiveMsgIndex(liveMsgIndex + 1);
+  var idx = liveMsgIndex;
+
+  var container = ensureToolContainer();
+  var row = buildToolRow(name, args, tool_call_id, idx);
   container.appendChild(row);
 
   // ── 注册到映射表 ──

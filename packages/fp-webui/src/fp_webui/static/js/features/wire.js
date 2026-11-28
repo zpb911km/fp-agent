@@ -7,9 +7,10 @@ import { ws, statusEl, sessionLabel, modelBadge, inputEl, sessionId, messagesEl,
 import { on, dispatch } from '../core/events.js';
 import { store } from '../core/store.js';
 import { showAskCard, clearAskCard } from './ask.js';
-import { flushPendingHistoryRefresh, fetchSessionHistory } from './history.js';
+import { flushPendingHistoryRefresh, fetchSessionHistory, fetchLiveSnapshot, markRestore, snapshotCovers, clearSnapshotCoverage } from './history.js';
 import { LoadingState } from '../core/spinner.js';   // 返工①：connected/重拉间隙的主区占位收场
-import { conn } from './ws.js';
+import { conn, feedRawFrame } from './ws.js';
+import { beginSnapGate } from '../core/snapgate.js';
 import { checkBuild } from '../core/build.js';   // 前端构建戳：本页是否已落后于磁盘
 
 // ── 避免 done.final_content 与 llm_end.content 重复渲染 ──
@@ -39,7 +40,14 @@ on('connected', function (data) {
   // 重放分支保持 conn.lastSeq 不动，让随后到达的重放事件通过去重器）。
   // 有本轮重放时**必须**对齐到 replay_base 而非 data.seq：本轮事件的 seq 全都
   // ≤ 快照点，对齐到 data.seq 会让它们一进 onmessage 就被去重器整批丢掉。
-  if (!canReplay) conn.lastSeq = replayBase !== null ? replayBase : (data.seq || 0);
+  // live 模式例外：序号由快照携带的 seq 对齐（见 fetchLiveSnapshot），此处不动，
+  // 否则「连接帧的 seq」会把快照到达前的实时帧按重复丢掉。
+  if (!data.live && !canReplay) conn.lastSeq = replayBase !== null ? replayBase : (data.seq || 0);
+  // 锚点：无论走哪条路都记下「连上这一刻」的权威序号。live 模式下正常由快照的
+  // live.seq 对齐（更晚更准），此值只在快照**取不到**时作退路——否则 lastSeq
+  // 会停在上一个连接的高位值，实时帧被去重器静默丢弃，界面停更且无声。
+  // （run_id 已在上方更新，故锚点总落在当前序号空间里。）
+  conn.anchorSeq = (typeof data.seq === 'number') ? data.seq : 0;
 
   if (data.session_id) {
     setSessionId(data.session_id);
@@ -47,8 +55,12 @@ on('connected', function (data) {
   }
   statusEl.textContent = '🟢 已连接';
 
-  // ── 全量重拉：缓冲溢出或服务端重启，事件流不可续 ──
-  // 提示口径见文件顶部：任何「已重连/已同步」横幅都不再出现，连接态交给状态栏。
+  // ── 视图重建：两条路，快照优先 ──
+  // live（本前端必带）：一律取「历史 + 未落盘本轮」同构快照整体重建，不做任何
+  //   事件流协商。忙时它是唯一正确路径——老路径要么只补尾巴（中间的洞永远补不
+  //   上），要么整轮重演（前端残留状态与重演内容打架 → 双渲染/编号偏移）。
+  //   空闲时本轮段为空，退化成普通历史，因此不必再判断 processing。
+  // 非 live（旧后端/旧版前端）：保留原 resync / 重连重拉语义，向后兼容。
   var needHistory = false;
   if (data.resync) {
     // 事件流不可续（缓冲溢出/服务端重启）→ 已过去的轮次只能靠历史；
@@ -72,13 +84,17 @@ on('connected', function (data) {
   // 实时消息又从 #1 重新编号」正是这条路径（编号基准只能由历史对齐，没有历史
   // 就只能从 0 数起，回溯索引整体错位）。
   // 流式与历史不冲突：历史锚定容器最前（components/history.js），流式卡片追加在后。
-  if (sessionId && (needHistory || !hasRealContent)) {
+  if (data.live) {
+    if (sessionId) fetchLiveSnapshot(sessionId);
+  } else if (sessionId && (needHistory || !hasRealContent)) {
     fetchSessionHistory(sessionId);   // 其 show 幂等接管 initApp 接力的占位
   } else {
     // 返工①：无历史可拉的分支必须显式收场——否则 initApp 接力的行内占位永挂。
     // 无 sessionId→撤占位后容器真空，:empty::after 空态才合法显示（真无消息）；
     // processing→留给流式渲染（本就不在 spinner 职责内）。
     LoadingState.hide(messagesEl);
+    // 没有需要核对的视图 → 立刻算「已核对」（否则 data-fp-restore 永远停在 pending）
+    markRestore('done');
   }
 
   // ── 运行时快照：任务没死，恢复"处理中"状态机 ──
@@ -135,13 +151,23 @@ on('llm_start', function (data) {
 on('thinking_content', function (data) {
 
   // 思考 token（后端已批量合并）→ 思考块懒建 + 流式累积
-  streamThinkToken(data.token || '');
+  // ofs：本批首字符在本轮思考文本里的偏移（快照与增量的拼接缝，见 stream.js）
+  streamThinkToken(data.token || '', data.ofs);
 });
 
 on('chunk', function (data) {
 
   // 正文 token（后端已批量合并）→ 首块折叠思考块 + 正文流式
-  streamContentChunk(data.content || '');
+  streamContentChunk(data.content || '', data.ofs);
+});
+
+/* seq 断档（ws.js 检出）：事件流中间缺帧，增量已不可续 → 重取快照整体重建。
+   这是「重连那一刻」之外的第二个入口：连接没断、但帧被背压丢弃时同样会错配，
+   而历史上这种错配是静默的（前端无从知道）。重取是幂等的，撞不上就白白多拉一次。 */
+on('live_resync', function (data) {
+  if (!sessionId) return;
+  console.debug('[WS] seq 断档，重取在途快照', data.from, '→', data.to);
+  fetchLiveSnapshot(sessionId);
 });
 
 on('stream_end', function (data) {
@@ -225,13 +251,23 @@ on('history_changed', function (data) {
   // 此刻前端正在流式渲染当前卡片，clearUI 会把它抹掉；且本轮尚未落盘，
   // 重拉回来的历史里没有它 → 必须等 done/cancelled/error 收尾后再刷。
   if (store.getState().processing) { setPendingHistoryRefresh(true); return; }
+  /* 空窗保护：clearUI 到下面那次快照请求之间隔着 100ms，此间到达的实时帧若照常
+     渲染，会被快照落地的 clearUI 抹掉，而 seq 已被去重器消费 → **永久不可见**。
+     用户症状正是「上一轮刚结束我马上按发送，我说的话不见了」（复现见
+     tests/e2e/test_user_msg_visible_e2e.py::test_33）。提前开闸压进缓冲，
+     快照落地后按序补放；开闸点与请求之间因此不再有时间洞。
+     收在 sessionId 判空内：无会话时没有收场者（请求不会发），闸门会一直关着。 */
+  if (sessionId) beginSnapGate();
   clearUI();
   if (sessionId) {
     // 返工①：clearUI 真空后到 100ms 重拉 show 之间的帧，:empty::after 空态会抢跑——
-    // 此刻先 show 占位（fetchSessionHistory 的 show 幂等，label 届时更新）。
+    // 此刻先 show 占位（fetchLiveSnapshot 的 show 幂等，label 届时更新）。
+    // 重拉走**在途快照**（与重连同一入口）：本分支的时序是「turn 收尾后再刷」，
+    // 而收尾那一刻环顶可能已经消费排队消息起了下一轮 —— history-only 拿不到它，
+    // 其帧的 seq 又在快照点之下不会被重放，界面就停在一份旧视图上。
     // 收在 sessionId 判空内：无会话时真空即合法空态，不挂占位。
     LoadingState.show(messagesEl, '重新加载会话内容…');
-    setTimeout(function() { fetchSessionHistory(sessionId); }, 100);
+    setTimeout(function() { fetchLiveSnapshot(sessionId); }, 100);
   }
 });
 
@@ -264,11 +300,20 @@ on('done', function (data) {
   // 否则命令输出会覆盖上一轮答案（吞卡 bug，见 ui.js finalizeStreamRoundForDone）
   // from_command：命令输出不落盘 → ephemeral 渲染（不占索引、无回溯按钮）
   var streamedDone = finalizeStreamRoundForDone(data.final_content);
-  if (data.final_content && data.final_content !== '' && !_finalContentAlreadyShown && !streamedDone) {
+  /* 快照已画过这条终稿 → 不许再补一张卡（忙时重连后"同一段答案出现两次"的
+     第二条路径，判据与缘由见 features/history.js 顶部「快照覆盖位」）。
+     要点：covered 为真时视图里**已经有**这条答案，只是它挂在历史卡片上——
+     本连接既没有流式轮（resetStreamEpoch 作废了它），也不可能有
+     _finalContentAlreadyShown（那一轮的 llm_end 早于快照，本连接没收到）。
+     命令轮例外：命令输出不落盘、不计 non_system_count，覆盖位对它无意义。 */
+  var covered = !data.from_command && snapshotCovers(data.non_system_count);
+  if (data.final_content && data.final_content !== '' && !_finalContentAlreadyShown && !streamedDone && !covered) {
     addAssistantMessage(data.final_content, !!data.from_command);
   }
   // 流式已渲染正文（极端：llm_end 缺失但 done 有终稿）→ 视为已显示
   if (streamedDone) _finalContentAlreadyShown = true;
+  // 覆盖位只对"它诞生时那一轮"负责：该轮的 done 一到即失效（命令轮不消费它）
+  if (!data.from_command) clearSnapshotCoverage();
   // 重置标志，避免影响下一次
   _finalContentAlreadyShown = false;
   // ── 从后端获取权威索引计数，消除前端自增漂移 ──
@@ -382,4 +427,10 @@ on('say', function (data) {
 // ── e2e 测试接缝 ────────────────────────────────────────
 // Playwright 经 window.__fp_dispatch 注入事件（test_webui_e2e._dispatch）。
 // 分发实现已迁 core/events.js 的 dispatch，接缝名不变 → 测试跨重构稳定。
-if (typeof window !== 'undefined') window.__fp_dispatch = dispatch;
+// ⚠️ __fp_dispatch 是**分发**层：它绕过 onRaw 的前级（快照闸门 / 序号去重 /
+// 冻结门）。要验证「帧在重建窗口里会不会丢」这类**前级行为**的用例，必须用
+// __fp_frame —— 它把一帧原始 JSON 喂进 onRaw，与真实 WS 帧同一条路。
+if (typeof window !== 'undefined') {
+  window.__fp_dispatch = dispatch;
+  window.__fp_frame = feedRawFrame;
+}

@@ -86,7 +86,7 @@ def test_02_ui_schema_contract(server):
         data = json.load(resp)
     assert "version" in data, "契约缺 version"
     assert "events" in data, "契约缺 events"
-    assert len(data["events"]) == 31, f"WS 事件应为 31 个，实际 {len(data['events'])}"
+    assert len(data["events"]) == 32, f"WS 事件应为 32 个，实际 {len(data['events'])}"
 
 
 # ── 3. 事件分发不吞卡（回归守卫）────────────────────────

@@ -22,6 +22,14 @@ status 取值
   unhandled   后端会发、前端暂无 case —— 事件会被忽略，属已知债务
   orphan      前端有 case、后端从无发送点 —— 历史遗留死分支
   internal    仅文档/docstring 提及，线上不出现
+
+direction 取值
+  s2c / c2s   经 WS 传输
+  bidir       两侧都可发
+  local       **前端自产**（不经网络）：前端状态机发现「自己的视图已不可信」时
+              dispatch 给自家分发表，等价于「服务端要求重建」的本地替身。这类
+              事件服务端永不发送，但必须登记，否则它就是一个不受契约约束的
+              野事件（前端处理了、契约里查不到）。
 """
 
 from __future__ import annotations
@@ -32,6 +40,7 @@ from typing import Any
 S2C = "s2c"  # server → client
 C2S = "c2s"  # client → server
 BIDIR = "bidir"
+LOCAL = "local"  # 前端自产：由前端状态机 dispatch 给自家分发表，不经网络
 
 # ── 通道（按业务归类，前端按通道决定渲染容器）────────────
 CH_SESSION = "session"  # 会话 / 轮次
@@ -40,7 +49,7 @@ CH_TOOL = "tool"  # 工具卡
 CH_INTERACT = "interact"  # 交互 / 心跳
 CH_LIFECYCLE = "lifecycle"  # 生命周期（重载 / 关停）
 
-__all__ = ["SCHEMA", "EVENTS", "S2C", "C2S", "BIDIR"]
+__all__ = ["SCHEMA", "EVENTS", "S2C", "C2S", "BIDIR", "LOCAL"]
 
 
 def _f(name: str, type_: str, desc: str, required: bool = True) -> dict[str, Any]:
@@ -130,7 +139,17 @@ EVENTS: list[dict[str, Any]] = [
         "channel": CH_STREAM,
         "status": "active",
         "desc": "思考 token（后端已按 THINK_FLUSH_MS 批量）。",
-        "fields": [_f("token", "str", "思考文本增量")],
+        "fields": [
+            _f("token", "str", "思考文本增量"),
+            _f(
+                "ofs",
+                "int",
+                "本批首字符在本轮思考文本里的偏移（轮内从 0 起，stream_end 归零）。"
+                "重连快照会带回「已包含的前缀长度」，前端据此裁掉重复前缀——"
+                "快照与增量的拼接缝。",
+                False,
+            ),
+        ],
         "emitter": "io.py:266",
     },
     {
@@ -139,7 +158,10 @@ EVENTS: list[dict[str, Any]] = [
         "channel": CH_STREAM,
         "status": "active",
         "desc": "正文 token（后端已按 CONTENT_FLUSH_MS 批量）。",
-        "fields": [_f("content", "str", "正文增量")],
+        "fields": [
+            _f("content", "str", "正文增量"),
+            _f("ofs", "int", "本批首字符在本轮正文里的偏移。语义同 thinking_content.ofs。", False),
+        ],
         "emitter": "io.py:273",
     },
     {
@@ -364,6 +386,26 @@ EVENTS: list[dict[str, Any]] = [
         "fields": [],
         "emitter": None,
     },
+    # ── 前端自产（不经网络）────────────────────────────────
+    {
+        "type": "live_resync",
+        "direction": LOCAL,
+        "channel": CH_SESSION,
+        "status": "active",
+        "desc": (
+            "seq 断档（前端检出）→ 自己要求重取在途快照。事件流是**增量命令**"
+            "（追加正文、给上一张卡贴工具行），中间缺一条就再也补不回来，且历史"
+            "上这种缺帧是静默的（前端只判「是否旧帧」，从不判「是否连号」）。"
+            "ws.js 在 data.seq > lastSeq + 1 时 dispatch 本事件（1.5s 节流），"
+            "wire.js 收到即 GET messages?include_live=1 整体重建（幂等）。"
+        ),
+        "fields": [
+            _f("reason", "str", "断档判据（当前仅 seq_gap）"),
+            _f("from", "int", "本地已消费序号"),
+            _f("to", "int", "收到的跳号序号"),
+        ],
+        "emitter": "static/js/features/ws.js",
+    },
     # ── client → server ───────────────────────────────────
     {
         "type": "message",
@@ -387,16 +429,36 @@ EVENTS: list[dict[str, Any]] = [
 
 
 SCHEMA: dict[str, Any] = {
-    "version": 1,
+    "version": 2,
     "endpoint": "/ws/chat",
     "reconnect": {
-        "params": ["seq", "run_id"],
+        "params": ["seq", "run_id", "live"],
         "replay_field": "replay",
         "resync_field": "resync",
-        "dedupe": "前端丢弃 seq <= lastSeq；connected 豁免",
+        "dedupe": "前端丢弃 seq <= lastSeq；connected / 快照游标 豁免",
         # 本轮重放（agent 忙时新开页/resync）：会话文件在轮次结束才落盘，
         # REST 历史里没有本轮 —— 只能由服务端补发，且必须告知起点让前端退号。
+        # ⚠️ 这是**旧协议**：只有在客户端不带 live=1（旧前端）时才走这条路。
         "turn_replay_field": "replay_base",
+        # ── 新协议（v2）：在途快照 ────────────────────────────
+        # 忙时（本轮未落盘）重连的正确路径不是「重演事件流」，而是取一份与落盘
+        # 历史**同构的消息快照**（GET /api/sessions/{id}/messages?include_live=1），
+        # 用同一个渲染函数整体重建。理由：事件是增量命令，重演要求「序列完整且
+        # 从空白卡开始」，而断线期间的帧会被背压丢弃、本地还残留累积文本 ——
+        # 任一成立就得到残缺或重复的卡片，且前端无从判定。
+        # live=1 声明后服务端**不发任何重放**（replay/turn_replay 全停），只回
+        # connected 让前端自己去拉快照。
+        "live_param": "live=1",
+        "live_snapshot": {
+            "endpoint": "/api/sessions/{id}/messages?include_live=1",
+            "cursor_field": "live.seq",
+            "processing_field": "live.processing",
+            "streaming_field": "live.streaming",
+            "queued_field": "live.queued",
+            "index_rule": "非 system 消息 1-based 编号；在途那条助手取 count+1（不占 non_system_count）",
+            "align": "前端把 lastSeq 对齐到 live.seq（≤ 它的帧都已被快照包含）",
+        },
+        "gap_detection": "seq 跳号 → 本地 live_resync → 重取快照（1.5s 节流）",
         "heartbeat": {"server_ping_s": 30, "client_ping_s": 10, "idle_close_s": 90},
     },
     "events": EVENTS,

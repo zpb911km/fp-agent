@@ -724,7 +724,7 @@ ws://host:port/ws/chat?token=your_token
 
 | type | 字段 | 触发时机 |
 |------|------|----------|
-| `connected` | `sub_id`, `run_id`, `seq`, `session_id`, `processing`, `pending_ask`, `replay`, `resync`, `replay_base` | 连接成功 + 运行时快照 + 重放协商（见 6.5） |
+| `connected` | `sub_id`, `run_id`, `seq`, `session_id`, `processing`, `pending_ask`, `replay`, `resync`, `replay_base`, `live` | 连接成功 + 运行时快照 + 重放协商（见 6.5）；`live=true` 表示本连接自带快照，服务端不重放 |
 | `ping` | — | 心跳（30 秒超时保活） |
 | `llm_start` | — | Agent 开始调用 LLM（前端：起流式轮次 + spinner） |
 | `thinking` | `status`: `start`/`stop` | 思考阶段开始/结束（与 `llm_start`/`llm_end` 配对，动画指示用） |
@@ -745,7 +745,7 @@ ws://host:port/ws/chat?token=your_token
 | `ask` | `version`, `ask_id`, `prompt`, `options`, `suggest` | 交互式问答（v2 结构化：`options` 渲染一键选择按钮、`suggest` 渲染推荐徽章；v1 旧前端只有 `prompt`） |
 | `user_message` | `content`, `ephemeral?` | **用户消息显示触发源**：直发与环顶注入（排队消费、ask 回答、空闲泵注入）经 `ON_CTX_APPEND` 广播；命令回显带 `ephemeral: true`（不落盘、不计回溯索引）。前端凭此渲染用户气泡 → 多设备单端口同步、与历史 REST 一致 |
 | `queued` | `content` | 运行中 submit 入队回执——**总线广播**（非直发），全设备渲染 ⏳ 气泡；消费落盘时经 `user_message` 就地转正，不重复渲染 |
-| `history_changed` | `msg_count` | 上下文被整体重写（改写型命令**或**改写型工具如 shortcircuit，`msg_count` 连续性校验触发，WebUIBridge）——前端 `clearUI` + 重拉 `/api/sessions/{sid}/messages` 全量重渲染，消除卡片与后端落盘失配。**时机闸门**：turn 进行中收到只记账（`_pendingHistoryRefresh`），待 `done`/`cancelled`/`error` 收尾后统一刷——立刻刷会抹掉正在流式生成的卡片，且此刻落盘历史尚不含本轮 |
+| `history_changed` | `msg_count` | 上下文被整体重写（改写型命令**或**改写型工具如 shortcircuit，`msg_count` 连续性校验触发，WebUIBridge）——前端 `clearUI` + 重取**在途快照** `?include_live=1` 全量重渲染（同一数据源、同一渲染函数，见 §忙时重连），消除卡片与后端落盘失配。**时机闸门**：turn 进行中收到只记账（`_pendingHistoryRefresh`），待 `done`/`cancelled`/`error` 收尾后统一刷——立刻刷会抹掉正在流式生成的卡片，且此刻落盘历史尚不含本轮。收尾刷同样走快照而非 `GET /messages`：`cancelled`/`error` 时本轮部分正文没提交（history-only 会让它凭空消失），`done` 后环顶可能已起下一轮（history-only 拿不到） |
 | `info` | `content` | IO 通道信息 |
 | `hint` | `content` | 提示信息 |
 | `item` | `content` | 列表项输出 |
@@ -784,7 +784,61 @@ ws://host:port/ws/chat?token=your_token
 
 ### 6.5 断连、重连与事件重放
 
-**事件缓冲**：服务器为每个事件编号（全局递增 `seq`）并写入
+**两种接续方式，前端自己选**（建连时声明）：
+
+| 方式 | 前端建连参数 | 服务端行为 | 适用 |
+|------|------|------|------|
+| 增量重放 | `?seq=&run_id=`（不带 `live`） | 能重放 → `replay`；溢出/换轮 → `resync`；忙时补 `replay_base` | 旧客户端；也能工作，但依赖「事件序列完整」 |
+| **在途快照** | 再加 `&live=1` | `replay` / `turn_replay` **一发不发**，前端自己去取快照 | 现役前端：忙时重连的唯一正确路径 |
+
+**为什么忙时必须走快照**：事件是**增量命令**（「追加这段正文」「给上一张卡贴工具行」），
+重演它要成立必须假设「命令序列完整」+「从一张空白卡开始」。断线期间的帧会被背压丢弃、
+`clearUI` 之后本地仍残留累积文本、末批 token 与 `llm_end` 还会乱序——三条任一成立，重演就
+得到残缺或重复的卡片，而且**前端无从判定自己拿到的是一份错视图**（这正是「忙时断线重连
+就错配」的根因）。换掉前提即可：不重演，取一份**完整消息列表**。
+
+**快照接口**：`GET /api/sessions/{id}/messages?include_live=1`
+
+- 数据源换成**内存 transcript**（当前会话）+ 末尾追加在途那条助手条目 —— 与落盘文件的条目
+  **同构**，因此历史与未落盘的本轮可以用**同一套编号、同一个渲染函数**画出来
+- 在途正文取自 `portal.run.active_io`（正在产出的那个通道）的已发布累计，所以**唤醒轮**
+  （后台任务终态 / 邻居消息起的轮，前端根本没持有通道引用）也被覆盖
+- 附带 `live` 块：`seq`（取快照那一刻的总线序号）、`processing`（含唤醒轮，权威口径
+  `portal.run.status.is_run_active`）、`streaming{index,content_ofs,think_ofs}`（在途卡片
+  的编号与已计入偏移）、`queued`（排队中的人类消息 → 重建 ⏳ 气泡）
+- 函数体**无 `await`**：transcript 切片、在途累计、`current_seq` 三者取自同一时刻，
+  不会出现「内容和游标不同步」
+
+**前端怎么落地**（`features/history.js::fetchLiveSnapshot`）：
+
+1. `clearUI()` + `resetStreamEpoch()` —— 连**累积文本**一起作废（否则下一批 chunk 接在旧文本
+   后面，同一条回复显示两遍）
+2. 一个数组、一次 `renderHistoryMessages(msgs, {live:true})` —— 不分两条渲染路径
+3. `live.streaming` 那条 `adoptStreamCard()` 接管为当前流式卡，后续 chunk 续进同一张卡
+4. `conn.lastSeq = live.seq`（快照已含 ≤ 它的全部帧），`processing` 照 `live.processing` 恢复
+5. 整个过程**幂等**：重连、seq 断档、显式请求都走它，结果只取决于服务端当下的 transcript，
+   重复调用不会叠加内容
+
+**两条缝，都堵上了**：
+
+- **时间缝**：请求在飞、快照未落地时到达的实时帧，由 `core/snapgate.js` 压住（只存原始
+  JSON，不解析不动 DOM），落地后按到达顺序 `flushSnapGate()` 补放——`seq ≤ 快照游标`的被
+  去重器丢弃，`>` 游标的正好接在后面
+- **内容缝**：`chunk` / `thinking_content` 各带 `ofs`（该批首字符在本轮正文里的偏移，轮内从
+  0 起、`stream_end` 归零），前端 `trimByOffset` 裁掉快照已包含的前缀
+
+**序号连续性检测（重连之外的第二个入口）**：连接没断、帧照样会丢（背压/慢客户端）。
+`onRaw` 里 `data.seq > lastSeq + 1` 即判为断档 → dispatch 本地事件 `live_resync`
+（前端自产、不经网络，登记在 `protocol.py` 的 `local` 方向）→ 重取快照整体重建，1.5s 节流。
+在此之前这种错配是**完全静默**的：前端只判「这帧是不是旧的」，从不判「序号是否连续」，
+症状表现为「工具结果无处可挂」「正文少一段」。
+
+> 为什么用 `live.processing` 而不自己判「忙」：服务端原先只认「网页发起的轮次」，
+> 后台任务/邻居消息/排队消费起的轮它看不见，会在真忙时回答「不忙」。现口径统一到
+> `portal.run.status.is_run_active`，且**前端其实不需要判忙**——空闲时快照的「本轮部分」
+> 天然是空数组，直接退化成普通历史重拉。
+
+**事件缓冲（增量重放路径）**：服务器为每个事件编号（全局递增 `seq`）并写入
 2000 条环形缓冲。重连时携带 `(seq, run_id)` 协商：
 
 - `run_id` 相同且缓冲未溢出 → `replay: true`，`connected` 之后
@@ -794,7 +848,8 @@ ws://host:port/ws/chat?token=your_token
 - `run_id` 变化（服务端已重启）→ 同样 `resync: true`，
   旧 `seq` 作废
 
-**本轮重放（`replay_base`）——两个分支都覆盖不到的那一段**：会话文件在
+**本轮重放（`replay_base`）——只对不带 `live=1` 的旧客户端**（`live=1` 时连同 `replay` 一起全不发，
+快照已覆盖到当下；保留它是因为协议要向后兼容，且环形缓冲仍在）。会话文件在
 **轮次结束**才落盘，因此轮次进行中 `GET /messages` 里只有上一轮及更早的内容。
 新开页面（`seq=0`，无从协商）与 `resync` 这两条路径于是都拿不到本轮——用户看到
 「重连后卡在一条消息上、列表不流式刷新，刷新网页也没用，只有等 agent 空闲再刷

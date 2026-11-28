@@ -181,6 +181,17 @@ class RunPlane:
     # ── 只读状态 ──────────────────────────────────────────────
 
     @property
+    def active_io(self) -> IOChannel | None:
+        """当前活跃 IO 通道（只读；无则在跑 → None）
+
+        谁登记：``run.send`` / ``run.continue_`` / ``run.submit`` 在起轮时登记，
+        实例 shutdown 时清空。用途：前端需要「本轮在途输出」的快照时，得先
+        找到正在产出的那个通道——它可能是 WebUI 自己起的轮，也可能是唤醒轮
+        （后台任务终态 / 邻居消息），后者的通道前端根本没持有引用。
+        """
+        return self._portal._active_io
+
+    @property
     def status(self) -> InstanceStatus:
         """实例状态只读快照（替代前端散落读 agent.state.*）"""
         agent = self._portal._require()
@@ -196,6 +207,23 @@ class RunPlane:
     def transcript(self) -> list[dict[str, Any]]:
         """当前会话消息只读快照（原 state.conversation.messages）"""
         return self._portal._require().state.conversation.messages
+
+    @property
+    def pending_human_inputs(self) -> list[str]:
+        """排队中、尚未被环顶消费的**人类**消息正文（只读）
+
+        用途：重连时重建 ⏳ 气泡。它们既不在 transcript 里（还没消费），也不在
+        事件流里（`queued` 事件早在旧连接上发过了）——不单独给出，前端重连后
+        就再也看不到自己排的队。只取**人类话语**：按注入身份协议判定
+        （``is_injected`` 的 ``⁂[`` 标头），机械注入（后台任务终态等）不该在
+        界面上冒充「用户说了这句话」。
+        """
+        from fp_core.core import jobs as _jobs
+
+        try:
+            return [it.content for it in list(_jobs.pending_inject) if not _jobs.is_injected(it.content)]
+        except Exception:
+            return []
 
     @property
     def commands(self) -> dict[str, str]:

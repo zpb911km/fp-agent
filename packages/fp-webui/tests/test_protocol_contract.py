@@ -20,7 +20,7 @@ import json
 import re
 from pathlib import Path
 
-from fp_webui.protocol import BIDIR, C2S, EVENTS, S2C, SCHEMA
+from fp_webui.protocol import BIDIR, C2S, EVENTS, LOCAL, S2C, SCHEMA
 
 _STATIC = Path(__file__).resolve().parents[1] / "src" / "fp_webui" / "static"
 _APP_JS = _STATIC / "js" / "features" / "wire.js"
@@ -63,7 +63,7 @@ def test_no_duplicate_event_names():
 def test_event_shape():
     for e in EVENTS:
         assert e["type"], "事件缺 type"
-        assert e["direction"] in (S2C, C2S, BIDIR), f"{e['type']} 方向非法: {e['direction']}"
+        assert e["direction"] in (S2C, C2S, BIDIR, LOCAL), f"{e['type']} 方向非法: {e['direction']}"
         assert e["channel"], f"{e['type']} 缺 channel"
         assert e["status"] in ("active", "unhandled", "orphan", "internal"), f"{e['type']} status 非法: {e['status']}"
         assert isinstance(e["fields"], list), f"{e['type']} fields 应为 list"
@@ -106,6 +106,26 @@ def test_active_s2c_events_have_frontend_case():
         f"后端会发、前端无 case（会被静默丢弃）: {sorted(missing)} "
         f"→ 在 features/wire.js 补 on(...) 注册，或把 protocol.py 的 status 改成 unhandled"
     )
+
+
+def test_local_events_have_frontend_case_and_no_server_emitter():
+    """前端自产事件（direction=local）：前端必须有 case，且服务端不许发。
+
+    为什么单列：local 事件不经网络，所以 `active s2c ⊆ C` 那条覆盖不到它；
+    而它恰恰是最容易变成「前端 dispatch、契约查不到」野事件的类别。
+    """
+    local = [e for e in EVENTS if e["direction"] == LOCAL]
+    assert local, "契约里没有 local 事件，测试前提失效"
+    cases = _frontend_cases()
+    for e in local:
+        assert e["status"] == "active", f"{e['type']} 是前端自产事件，status 应为 active"
+        assert e["type"] in cases, f"前端自产事件 {e['type']} 没有 wire.js 的 on(...) case（dispatch 后会掉进黑洞）"
+        assert isinstance(e["emitter"], str) and "static/" in e["emitter"], (
+            f"{e['type']} 的 emitter 应指向前端文件（自产事件没有后端发送点）"
+        )
+    # 服务端侧不得出现这些名字（防止某天顺手在 main.py 里也发一份 → 语义分叉）
+    server_names = {e["type"] for e in EVENTS if e["direction"] in (S2C, C2S, BIDIR)}
+    assert not ({e["type"] for e in local} & server_names), "local 事件名与网络事件重名"
 
 
 def test_unhandled_and_orphan_are_documented():

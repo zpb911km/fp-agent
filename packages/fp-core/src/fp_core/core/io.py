@@ -81,6 +81,17 @@ class IOChannel:
     def stream_end(self):
         """结束流式输出"""
 
+    def round_committed(self):
+        """本轮流式正文已写入对话 transcript（默认无操作）
+
+        与 `stream_end` 的分工：`stream_end` 只表示「不再有 token 了」，此后
+        agent 还要过生命周期门、可能被插件改写、最后才 `add_assistant_message`，
+        中间有若干 await（`drain` 等）。**在那之前作废在途累计是不对的**：正文
+        既不在 transcript 里、也不在累计里，重连快照会整段丢失（历史症状正是
+        「内容凭空少一段」）。所以累计只在这里——正文确实进 transcript 之后——
+        作废，否则快照又会把同一段正文算两遍。
+        """
+
     def stream_reset(self):
         """异常恢复：强制重置流式输出状态（默认无操作）"""
 
@@ -187,6 +198,18 @@ class WebSocketIO(IOChannel):
         # 不登记就无法回答「我刚才交出去的 token 到底落地了没有」，
         # 收尾事件（llm_end/done）于是可能越过它们先到前端（见 drain 文档）。
         self._pending_pubs: set[asyncio.Task[Any]] = set()
+        # ── 本轮**已发布**的流式累计（重连快照的唯一数据来源）──────────
+        # 本轮在落盘前不存在于任何文件里，只存在于事件流中；而事件流是增量
+        # 命令（chunk/tool_call…），重连的前端要重建「本轮现状」需要一份累计
+        # 全文。_write_buf/_think_buf 只有**未发布**的尾巴，已发布的正文原本
+        # 没有任何累计处——这里补上（纯书签，不参与事件流语义）。
+        # ofs = 这一批首字符在本轮正文里的偏移：随 chunk/thinking_content 一起
+        # 发出，前端据此把「快照里已经包含的前缀」从随后的批次裁掉——快照与
+        # 增量的无缝拼接全靠它（否则落位后同一段尾巴会被追加第二遍）。
+        self._round_write_pub: list[str] = []
+        self._round_think_pub: list[str] = []
+        self._round_write_ofs = 0
+        self._round_think_ofs = 0
 
     # ── 供 WebSocket 处理器调用 ─────────────────────────
 
@@ -265,6 +288,10 @@ class WebSocketIO(IOChannel):
         self._pub("error", error=text)
 
     async def thinking_start(self, streaming: bool = False):
+        # 每次 LLM 调用 = 一条新的助手消息 → 在途累计的天然边界。上一条若已
+        # 正常入库，round_committed 早就清过了，这里清的是「异常结束、永远进
+        # 不了 transcript」的残累计（不清就会在重连快照里多出一张幽灵卡）。
+        self._reset_round_pub()
         self._pub("thinking", status="start")
 
     async def thinking_stop(self):
@@ -312,20 +339,32 @@ class WebSocketIO(IOChannel):
             batch = "".join(self._think_buf)
             self._think_buf.clear()
             if batch:
-                self._pub("thinking_content", token=batch)
+                self._pub("thinking_content", token=batch, ofs=self._round_think_ofs)
+                self._round_think_pub.append(batch)
+                self._round_think_ofs += len(batch)
 
     def _flush_write(self):
         if self._write_buf:
             batch = "".join(self._write_buf)
             self._write_buf.clear()
             if batch:
-                self._pub("chunk", content=batch)
+                self._pub("chunk", content=batch, ofs=self._round_write_ofs)
+                self._round_write_pub.append(batch)
+                self._round_write_ofs += len(batch)
 
     def stream_end(self):
         # 冲刷残余 token 再发结束事件——前端凭 stream_end 收尾，
         # 顺序颠倒会导致末尾 token 丢失
         self._flush_all()
         self._pub("stream_end")
+        # 注意：**不在这里**清在途累计。正文此刻还没进 transcript（agent 要过
+        # 生命周期门 + drain 才 add_assistant_message），清掉就出现一个「快照
+        # 取不到正文」的窗口——重连正好落在其中时整段内容消失。清理由
+        # round_committed() 负责。
+
+    def round_committed(self) -> None:
+        """正文已进 transcript → 在途累计让位（见 IOChannel.round_committed）"""
+        self._reset_round_pub()
 
     def stream_reset(self):
         """异常恢复：清空未刷缓冲并作废定时器"""
@@ -334,6 +373,38 @@ class WebSocketIO(IOChannel):
             self._flush_handle = None
         self._think_buf.clear()
         self._write_buf.clear()
+        self._reset_round_pub()
+
+    def _reset_round_pub(self) -> None:
+        """在途累计归零（下一段正文从 ofs=0 重新计）
+
+        三个触发点，都表达同一件事——「这段正文从此由别处负责」：
+          1. `round_committed()`：正文已写进 transcript（正常路径，agent 在
+             add_assistant_message 之后调用）。此时若不清，快照会把同一段正文
+             算两遍。
+          2. `thinking_start()`：每次 LLM 调用 = 一条新助手消息的边界。清的是
+             上一条「异常结束、永远进不了 transcript」的残累计（LLM 报错/取消
+             在入库前抛出），留着会让快照凭空多出一张「还在写」的幽灵卡。
+          3. `stream_reset()`：异常恢复，连缓冲一起丢。
+        """
+        self._round_write_pub.clear()
+        self._round_think_pub.clear()
+        self._round_write_ofs = 0
+        self._round_think_ofs = 0
+
+    def live_stream_published(self) -> dict[str, Any]:
+        """本轮**已发布**的流式累计（重连快照用；只读、幂等、可随时重取）
+
+        只含已进事件流的文本，**不含**未刷缓冲：快照自带的游标是「当下 seq」，
+        而未刷尾巴随后会作为普通事件带着它的 ofs 到达——前端按 ofs 拼接即可。
+        若把未刷尾巴也算进快照，那条事件在快照之后到达时就会被追加第二遍。
+        """
+        return {
+            "content": "".join(self._round_write_pub),
+            "thinking": "".join(self._round_think_pub),
+            "content_ofs": self._round_write_ofs,
+            "think_ofs": self._round_think_ofs,
+        }
 
     def tool_call(self, name: str, args: dict[str, Any]):
         self._pub("tool_call", name=name, args=args)

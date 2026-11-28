@@ -711,6 +711,60 @@
   white-space: pre-wrap;
 }
 
+/* ── system 卡片（compact 摘要 / 原始 system prompt / repair 合成消息）──
+   默认折叠：这类消息是元信息，长度可达上千字（摘要＝被压掉的历史，system
+   prompt/人格设定更长）。展开时把真正的问答挤出屏幕，折叠后只占一行：
+   ▸ System + 预览 + 字数。点击头部展开（键盘 Enter/Space 等价）——
+   三角指示与工具行/思考块同一套心智。 */
+.sys-msg .sys-head {
+  cursor: pointer;
+  user-select: none;
+  gap: 6px;
+  min-width: 0;
+}
+.sys-msg .sys-head:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
+.sys-msg .sys-head:hover .sys-preview { color: var(--text-secondary); }
+.sys-msg .sys-arrow {
+  display: inline-block;
+  font-size: 0.7em;
+  color: var(--text-dim);
+  transition: transform 0.15s ease;
+  width: 1em;
+  text-align: center;
+  flex-shrink: 0;
+}
+.sys-msg:not(.collapsed) .sys-arrow { transform: rotate(90deg); }
+.sys-msg .sys-preview {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.82em;
+  color: var(--text-dim);
+}
+/* 字数用等宽数字：展开/折叠时右对齐文本不随位数抖动 */
+.sys-msg .sys-count {
+  flex-shrink: 0;
+  font-size: 0.78em;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.sys-msg .sys-body {
+  font-size: 0.85em;
+  line-height: 1.55;
+  color: var(--text-dim);
+  font-style: italic;
+  white-space: pre-wrap;
+  /* 展开也不许单条摘要吃掉整屏：限高 + 内部滚动，保持对话可翻 */
+  max-height: 60vh;
+  overflow: auto;
+}
+.sys-msg.collapsed .sys-body { display: none; }
+
 /* ── 消息左边界装饰 v3 —— 数据表样式 ── */
 .msg.user-msg {
   border-left: 3px solid var(--accent);
