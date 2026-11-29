@@ -9,6 +9,7 @@ import { connectWebSocket } from './ws.js';
 import { fetchToolMeta, toolCardCount } from '../core/toolmeta.js';
 import { LoadingState } from '../core/spinner.js';
 import { startHealthPoll } from './healthpoll.js';
+import { bindTouchScroll } from '../components/scroll.js';
 
 // ── 初始化与登录流程 ──
 
@@ -41,5 +42,8 @@ export function initApp() {
   fetchToolMeta().then(function (ok) {
     if (ok) console.info('[ToolMeta] 工具卡元信息已加载:', toolCardCount(), '个');
   });
+  // 安卓手势仲裁兜底：聚焦输入框里手指竖拖会被判成拖光标/扩选区，
+  // 原生滚动不启动（详见 components/scroll.js · bindTouchScroll）。
+  bindTouchScroll(inputEl);
   inputEl.focus();
 }
