@@ -1181,6 +1181,12 @@
   transform: none !important;
   box-shadow: var(--shadow-brutal-sm) !important;
 }
+/* 上传闸门期间的 ➤：:disabled 已整体压暗，这里只换一条语义色，
+   让用户分得清「文件还没传完」和「ws 没连上」这类别的禁用原因。 */
+.send-btn.is-gated:disabled {
+  border-color: #b45309;
+  color: #b45309;
+}
 
 /* 中断键（agent 忙时才出现，位于 ➤ 左侧）：
    与 ➤ 同形不同色——同形是为了不挤动输入区布局，
@@ -1997,7 +2003,7 @@ html[data-input-mode="touch"] .hint-busy:not([hidden]) { display: inline; }
   flex-shrink: 0;
 }
 
-/* 待发送文件标记栏 */
+/* 待发送文件气泡栏 */
 .pending-files {
   display: flex;
   flex-wrap: wrap;
@@ -2011,18 +2017,91 @@ html[data-input-mode="touch"] .hint-busy:not([hidden]) { display: inline; }
   display: none;
 }
 
+/* ── 上传文件气泡：背景随进度从左铺满 ──
+   三个实现要点：
+   ① 进度只写自定义属性 --p（0%..100%），不重建 DOM——进度事件每秒几十次，
+      整块 innerHTML 重绘会掐断过渡动画，气泡看起来在闪；
+   ② 填充层是伪元素 ::before，裁剪靠父级 overflow:hidden（圆角同步被裁），
+      所以文本必须自己抬一层：.pf-name/.pf-pct 是 <span> 才能定位，
+      裸文本节点会被填充层盖住（进度过半时正好压住文件名）；
+   ③ 就绪/失败只换类名：宽度沿用 100% / 0，颜色换一次即可。 */
 .pending-file {
+  position: relative;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   gap: 4px;
   padding: 3px 8px;
   border-radius: 12px;
+  border: 1px solid transparent;
   background: var(--bg-secondary, rgba(128,128,128,.15));
   font-size: 0.82rem;
   max-width: 260px;
+  white-space: nowrap;
+  transition: border-color .2s ease, color .2s ease;
+}
+
+.pending-file::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: var(--p, 0%);
+  background: var(--accent-mid, rgba(166, 94, 46, 0.3));
+  border-radius: inherit;
+  transition: width .18s linear;
+  pointer-events: none;
+}
+
+.pending-file > * {
+  position: relative;
+  z-index: 1;
+}
+
+.pf-name {
+  max-width: 190px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.pf-pct {
+  font-size: 0.74rem;
+  opacity: 0.7;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 上传完成：实心（可发送） */
+.pending-file.is-ready {
+  border-color: var(--green-mid, rgba(74, 107, 74, 0.28));
+}
+.pending-file.is-ready::before {
+  background: var(--green-mid, rgba(74, 107, 74, 0.28));
+}
+
+/* 上传失败：红虚线，× 可移除后重选（闸门已解除，不会被锁死） */
+.pending-file.is-error {
+  border-style: dashed;
+  border-color: #b45309;
+  color: #b45309;
+}
+.pending-file.is-error::before {
+  width: 0;
+}
+
+/* 长度不可知（老浏览器 / 代理改写 Content-Length）→ 爬坡动画，别假装 0% */
+.pending-file.is-indeterminate::before,
+.file-ref.is-indeterminate::before {
+  width: 40%;
+  animation: fileFillSweep 1.2s ease-in-out infinite;
+  transition: none;
+}
+
+@keyframes fileFillSweep {
+  0% { left: -40%; width: 40%; }
+  50% { left: 40%; width: 45%; }
+  100% { left: 100%; width: 40%; }
 }
 
 .pending-file-x {
@@ -2038,8 +2117,13 @@ html[data-input-mode="touch"] .hint-busy:not([hidden]) { display: inline; }
 
 .pending-file-x:hover { opacity: 1; color: var(--red-bright, #f66); }
 
-/* 消息中的文件引用 → 下载链接 */
+/* ── 消息中的文件引用 → 下载气泡 ──
+   三态：空心（未下载：透明底 + 细边框）→ 填充（点击后按进度铺满）
+        → 实心（已下载：绿色半透明底）。"已下载"是**内存态**（本标签页内），
+        刷新即回空心——不探测磁盘、不额外请求。 */
 .file-ref {
+  position: relative;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -2047,19 +2131,58 @@ html[data-input-mode="touch"] .hint-busy:not([hidden]) { display: inline; }
   margin: 1px 2px;
   border-radius: 12px;
   border: 1px solid var(--border-color, rgba(128,128,128,.35));
+  background: transparent;
   color: var(--green-bright, #6c6);
   text-decoration: none;
   font-size: 0.88rem;
   max-width: 300px;
+  white-space: nowrap;
+  vertical-align: middle;
+  cursor: pointer;
+  transition: border-color .2s ease, background-color .2s ease;
+}
+
+.file-ref::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: var(--p, 0%);
+  background: var(--green-mid, rgba(74, 107, 74, 0.28));
+  border-radius: inherit;
+  transition: width .18s linear;
+  pointer-events: none;
+}
+
+.file-ref > * {
+  position: relative;
+  z-index: 1;
+}
+
+.fr-label {
+  max-width: 280px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  vertical-align: middle;
 }
 
 .file-ref:hover {
-  background: rgba(102, 204, 102, 0.1);
   border-color: var(--green-bright, #6c6);
+}
+
+/* 下载中：光标语义 + 重播动画时把"排空"那一段过渡掐掉
+   （否则点已下载的气泡会先退回 0% 再涨上来，看起来像闪了一下） */
+.file-ref-filling { cursor: progress; }
+.file-ref.is-resetting::before { transition: none; }
+
+/* 已下载：实心 */
+.file-ref-done {
+  background: var(--green-mid, rgba(74, 107, 74, 0.28));
+  border-color: var(--green-bright, #6c6);
+}
+.file-ref-done:hover {
+  background: var(--green-mid, rgba(74, 107, 74, 0.28));
 }
 
 /* ── 文件引用：失效/错误态 ── */
@@ -2070,7 +2193,9 @@ a.file-ref.file-ref-missing {
   border-style: dashed;
   border-color: #b45309;
   color: #b45309;
+  background: transparent;
 }
+a.file-ref.file-ref-missing::before { width: 0; }
 a.file-ref.file-ref-error {
   animation: fileRefShake 0.3s ease 2;
   border-color: #dc2626;

@@ -23,6 +23,30 @@ stopBtn.onclick = function () { if (handlers.cancel) handlers.cancel(); };
 // 忙时提示文案：只在触屏露出（CSS 管可见性，这里只管语义状态）
 var busyHint = document.getElementById('busyHint');
 
+/* ➤ 的可用态由两个正交状态合成：agent 忙（可排队，仍可发）× 文件上传中
+   （闸门关闭，不可发）。分开写会打架——setProcessing 收尾那句
+   sendBtn.disabled=false 会把上传闸门擦掉，而上传结束的回调又会把
+   "忙时排队"的文案改回"发送"，所以统一收在这里做幂等合成，两处都只是调它。 */
+function syncSendGate() {
+  var st = store.getState();
+  var gated = st.uploading > 0;
+  sendBtn.disabled = gated;
+  if (gated) {
+    sendBtn.title = '文件上传中，完成后才能发送';
+    sendBtn.setAttribute('aria-label', '文件上传中，暂不可发送');
+  } else if (st.processing) {
+    sendBtn.title = '发送（agent 忙时排队，本回合结束后投递）';
+    sendBtn.setAttribute('aria-label', '发送消息（忙时排队）');
+  } else {
+    sendBtn.title = '发送 (Enter)';
+    sendBtn.setAttribute('aria-label', '发送消息');
+  }
+  sendBtn.classList.toggle('is-gated', gated);
+}
+
+// 上传条目增减 → 立刻刷新 ➤（subscribe 建立即回调一次，等于初始化）
+store.subscribe(syncSendGate);
+
 export function setProcessing(state) {
   store.setState({ processing: state });
   // 运行中输入框保持可用（#158 排队发送），仅在结束时清除 ⏳ 标记
@@ -35,10 +59,7 @@ export function setProcessing(state) {
   // 就该是两个键；➤ 固定在最右，忙闲切换时位置不漂移。
   if (state) {
     setSb({ state: 'processing' });
-    sendBtn.disabled = false;
     sendBtn.textContent = '➤';
-    sendBtn.title = '发送（agent 忙时排队，本回合结束后投递）';
-    sendBtn.setAttribute('aria-label', '发送消息（忙时排队）');
     // 中断键出现在 ➤ 左侧：可撤销的动作就近，不可撤销的靠里、需多伸一点
     stopBtn.hidden = false;
     stopBtn.disabled = false;
@@ -46,16 +67,14 @@ export function setProcessing(state) {
     if (busyHint) busyHint.hidden = false;
   } else {
     setSb({ state: 'idle' });
-    sendBtn.disabled = false;
     sendBtn.textContent = '➤';
-    sendBtn.title = '发送 (Enter)';
-    sendBtn.setAttribute('aria-label', '发送消息');
     stopBtn.hidden = true;
     stopBtn.disabled = false;
     stopBtn.textContent = '⏹️';
     if (busyHint) busyHint.hidden = true;
     inputEl.focus();
   }
+  syncSendGate();   // 禁用态与 title 的合成分在同一个地方，避免两套文案互相覆盖
   updateStatusBar();
 }
 

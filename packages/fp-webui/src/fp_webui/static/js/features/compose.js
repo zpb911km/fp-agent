@@ -9,7 +9,7 @@ import { isTouchUI } from '../core/env.js';
 import { store } from '../core/store.js';
 import { replyAsk } from './ask.js';
 import { loadSessionsList } from './sessions.js';
-import { hasPendingFiles, consumePendingRefs } from './upload.js';
+import { hasPendingFiles, consumePendingRefs, isUploading } from './upload.js';
 import { cancelMessage } from './ws.js';
 
 // ── 发送消息 ──
@@ -30,6 +30,9 @@ messagesEl.addEventListener('click', function(e) {
 
 export function sendMessage() {
   var text = inputEl.value.trim();
+  // 上传闸门：进度没跑完不许发（Enter 与 ➤ 都走本函数，一处封死）。
+  // 引用串此刻还不存在——放行只会发出半截消息（文件引用丢失）。
+  if (isUploading()) { showError('文件上传中，完成后再发送'); return; }
   // 有待发文件时允许纯文件消息（正文可为空，引用即正文）
   if ((!text && !hasPendingFiles()) || !ws || ws.readyState !== WebSocket.OPEN) return;
   if (hasPendingFiles()) {

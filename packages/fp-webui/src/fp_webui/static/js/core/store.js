@@ -69,6 +69,12 @@ export function createStore(initial) {
 export const store = createStore({
   pendingAsk: null,
   processing: false,
+  /* uploading: 在途上传条目数（>0 = 发送闸门关闭）。
+     为什么进状态树：闸门有 3 个读者（compose 的 sendMessage、control 的 ➤
+     禁用态、upload 自己的气泡渲染），靠模块局部变量会让它们互相看不见；
+     而 control 的 setProcessing 会无脑把 sendBtn.disabled 写回 false，
+     不共享状态就必然把闸门擦掉。 */
+  uploading: 0,
   sb: {
     latency: null,
     toolsActive: 0,

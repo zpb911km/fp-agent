@@ -71,6 +71,12 @@ fp-webui --reload             # 开发用：uvicorn 热重载
 - **文件中枢** — 双向哑管道：上传落 `fp_inbox/`（原名、撞名覆盖），agent 产物放
   `fp_outbox/`；消息里的 `[filehub:inbox/<name>]` / `[filehub:outbox/<name>]` 由 Markdown
   渲染器识别为下载链接（带 `Authorization` 头上传下载，token 不进 URL），404 就地转失效态。
+  两个方向都是**气泡 + 背景进度**：选中文件后气泡立刻出现、背景随上传进度铺满（`XMLHttpRequest`
+  的 `upload.onprogress`；`fetch` 拿不到上传进度），跑满之前发送被闸门挡住（`store.uploading`，
+  Enter 与 ➤ 同走 `sendMessage` 一处封死）；下载方向未下载为空心气泡、点击后按 `Content-Length`
+  逐块填充、完成为实心，「已下载」是**本标签页内存态**（不探测磁盘），再点会完整重新下载并重播
+  动画；上传停滞 120s（无进度事件）判为失败并放开闸门，别让一条死连接锁死发送
+  （`features/upload.js`、`components/fileref.js`、`core/http.js:authXhr`）。
 - **客户端插件（addons，实验 · 暂行）** — 宿主**只出两个文件接口**，不建插件系统：`GET /api/addons`
   列 `{DATA}/private/addons/` 下的文件夹，`GET /addons/<name>/<path>` 供插件静态资源（免鉴权、
   扩展名白名单、realpath 防穿越、`no-cache`+ETag，改一行插件 F5 即生效）。清单拉取、已加载注册表、
