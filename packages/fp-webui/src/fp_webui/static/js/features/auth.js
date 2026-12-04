@@ -21,8 +21,9 @@ export function hideLogin() {
   document.getElementById('authOverlay').style.display = 'none';
 }
 
-export async function doLogin() {
-  var token = document.getElementById('authInput').value.trim();
+export async function doLogin(token) {
+  if (token === undefined) token = document.getElementById('authInput').value.trim();
+  token = token.trim();
   if (!token) return;
   var btn = document.getElementById('authBtn');
   var err = document.getElementById('authError');
@@ -37,6 +38,7 @@ export async function doLogin() {
     if (res.ok) {
       setToken(token);
       hideLogin();
+      clearFragment();
       initApp();
     } else {
       err.textContent = '⛔ Token 无效，请重试';
@@ -47,4 +49,24 @@ export async function doLogin() {
     err.classList.add('show');
   }
   btn.disabled = false;
+}
+
+// ── URL fragment 免输登录：书签/链接带 #token=xxx ──
+// fragment 不进 HTTP 请求与服务端日志；登录成功后 replaceState 清掉地址栏，
+// 之后 token 落在本标签页 sessionStorage，刷新免输。失败则亮遮罩显错误。
+export function tryFragmentLogin() {
+  var frag = (location.hash || '').replace(/^#/, '');
+  if (!frag) return false;
+  var eq = frag.indexOf('=');
+  var key = eq === -1 ? frag : frag.slice(0, eq);
+  if (key !== 'token') return false;
+  var token = eq === -1 ? '' : decodeURIComponent(frag.slice(eq + 1));
+  if (!token) return false;
+  showLogin();   // 遮罩先亮，错误提示才有处可显
+  doLogin(token);
+  return true;
+}
+
+function clearFragment() {
+  try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
 }

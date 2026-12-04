@@ -15,7 +15,7 @@ import { scrollToBottom } from './ui.js';
 import { store } from './core/store.js';
 import { sendMessage } from './features/compose.js';
 import { cancelMessage, probeWake } from './features/ws.js';
-import { showLogin, hideLogin } from './features/auth.js';
+import { showLogin, hideLogin, tryFragmentLogin } from './features/auth.js';
 import { initApp } from './features/bootstrap.js';
 import { closeSessions } from './features/sessions.js';
 import './features/wire.js';   // 副作用：27 个 on() 注册 + __fp_dispatch 接缝
@@ -37,7 +37,8 @@ document.addEventListener('DOMContentLoaded', function() {
   if (isAuthed()) {
     hideLogin();   // 带 token 刷新：启动即隐藏遮罩（原在 initApp 内，拆分时上移）
     initApp();
-  } else {
+  } else if (!tryFragmentLogin()) {
+    // 无 token 且地址栏无 #token= → 手动登录遮罩
     showLogin();
   }
 

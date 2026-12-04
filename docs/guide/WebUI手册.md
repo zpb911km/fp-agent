@@ -917,9 +917,12 @@ ws://host:port/ws/chat?token=your_token
 ### 7.2 验证流程
 
 1. **前端**：打开页面 → 输入 Token → `POST /api/auth` 验证 → 存入 `sessionStorage`
-2. **REST API**：`Authorization: Bearer <token>` 头，中间件拦截（`/api/auth` 和 `/api/health` 白名单）
-3. **WebSocket**：`token` 查询参数，连接时验证
-4. **自动登录**：`sessionStorage` 已有 token 时（刷新/重开页）由 `initApp()`
+2. **免输登录（URL fragment）**：书签或链接带 `#token=<token>` 时，打开页面
+   自动走同一 `POST /api/auth` 验证，成功后 `history.replaceState` 清掉地址栏
+   （fragment 不进 HTTP 请求、不进服务端日志），token 落入本标签页 `sessionStorage`
+3. **REST API**：`Authorization: Bearer <token>` 头，中间件拦截（`/api/auth` 和 `/api/health` 白名单）
+4. **WebSocket**：`token` 查询参数，连接时验证
+5. **自动登录**：`sessionStorage` 已有 token 时（刷新/重开页）由 `initApp()`
    直接进入——`initApp` 统一先 `hideLogin()`，登录遮罩（CSS 默认
    `display:flex`）不会残留盖页拦截点击
 
@@ -927,6 +930,9 @@ ws://host:port/ws/chat?token=your_token
 
 - 使用 `secrets.compare_digest()` 进行**常量时间比较**，防止时序攻击
 - Token 存储在浏览器 `sessionStorage`（关闭标签页即失效）
+- fragment 免输登录的 token 会留在**浏览器历史**里（到达本条目的那次导航）；
+  登录成功后地址栏已被 `replaceState` 清干净，此时再收藏的书签不带 token
+  （想彻底不留痕：别收藏带 `#token=` 的地址，用历史记录里已登录的条目进入）
 - 部署时应确保 `.webui_token` 文件不被公开访问
 - 文件权限：写入后 POSIX 平台收窄为 `0o600`（`platform_utils.restrict_file_permissions`）；
   Windows 无 POSIX 权限位，此处是有意的 no-op——访问控制由用户目录 ACL 承担

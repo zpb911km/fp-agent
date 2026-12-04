@@ -43,6 +43,9 @@ fp-webui --reload             # 开发用：uvicorn 热重载
 ```
 
 打开首页输入 Token 即可用（`POST /api/auth` 校验，每 IP 每 10 秒最多 5 次尝试）。
+书签/链接可带 `#token=<token>` 免输登录：fragment 不进 HTTP 请求与服务端日志，
+验证成功后地址栏被 `replaceState` 清掉，token 落入本标签页 `sessionStorage`
+（token 仍会留在浏览器历史中，详见 WebUI 手册 §7.3）。
 
 ## 界面与能力
 
