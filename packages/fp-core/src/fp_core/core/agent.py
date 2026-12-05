@@ -52,6 +52,46 @@ from fp_core.spawn import QUIET_ENV, SILENT_ENV
 _current_io: contextvars.ContextVar["IOChannel | None"] = contextvars.ContextVar("_current_io", default=None)
 
 
+# ── 上下文 local 轮标识（单实例单轮不变量的观察面） ─────────────
+# 值 = (turn_id, kind)，turn_id 形如 "u7"/"w3"（kind 首字母 + 实例内自增号）。
+# 用途：① journal 每行标注所属轮——此前并发两轮在日志里无法区分，只能靠
+# latency 反推发起时刻；② 诊断「同一实例两条轮并行」。
+_current_turn: contextvars.ContextVar["tuple[str, str] | None"] = contextvars.ContextVar("_current_turn", default=None)
+
+# kind → turn_id 前缀
+_TURN_KIND_CHAR = {"user": "u", "wakeup": "w", "continue": "c", "command": "k"}
+
+
+class TurnBusyError(RuntimeError):
+    """实例已有轮在跑时又尝试起轮 —— 单实例单轮不变量被打破。
+
+    正常情况下调用方应按 ``portal.run.status.is_run_active`` /
+    ``is_chat_round_active`` 让位（泵）或入队（submit）；本异常是**最后一道
+    断言**：宁可让调用方看见明确错误，也不允许两条轮在同一实例上并行。
+
+    为什么必须硬拦（回归现场 s_261204_151527570029）：唤醒轮（泵内联起）与
+    WS 直发轮同时在飞 → 21:11 前后两条 LLM 调用并发 → 会话里 assistant 终答
+    之后紧跟一条 assistant(tool_calls)（上下文序列非法）→ 用户发"停止"不会
+    打断在跑的轮，而是**再起一轮**（"无法停止"的观感来源）。
+    """
+
+    def __init__(self, kind: str, running: dict[str, str]) -> None:
+        self.kind = kind
+        self.running = dict(running)
+        who = ", ".join(f"{tid}={k}" for tid, k in self.running.items())
+        super().__init__(f"实例正有一轮在跑（{who}），拒绝再起 {kind} 轮")
+
+
+def get_current_turn() -> dict[str, str] | None:
+    """获取当前 asyncio Task 所属的轮标识（插件用）→ ``{"id": "u7", "kind": "user"}``
+
+    典型用途：journal 每行写入 ``turn`` 字段，使并发/串行、轮边界在日志里可辨。
+    无轮上下文时返回 None。
+    """
+    t = _current_turn.get()
+    return {"id": t[0], "kind": t[1]} if t else None
+
+
 def get_current_io() -> IOChannel | None:
     """获取当前 asyncio Task 的 IO 通道（插件用）
 
@@ -252,11 +292,14 @@ class Agent:
         self._cancelled_by_user = False
         # 整轮是否在进行中（覆盖工具执行期；_processing 仅覆盖 LLM 调用期）。
         # 空闲泵据此判断"能否唤醒"——必须是覆盖整轮的可靠忙碌信号。
-        self._run_active = False
-        # 非命令轮在途计数：命令轮（斜杠命令也走 process → 同样置位 _run_active，
-        # 让空闲泵让位）与真正喂给 LLM 的轮次分开计数。门卫类检查（如 /reload）
-        # 要问的是"有没有**别的**轮在跑"，判 _run_active 会把自身那轮也算进去 → 永远拒绝。
-        self._chat_rounds = 0
+        #
+        # ⚠️ 不要再用普通 bool 存这个状态：并发两轮时先结束的一方会把 bool 写成
+        # False，此后所有忙碌判断集体失真（回归现场：同一时刻 core 答"正在处理"
+        # 而 webui 答"空闲"）。现在唯一事实源是 _active_turns，_run_active 与
+        # _chat_rounds 都是它的**派生视图**（见下方 property）。
+        self._active_turns: dict[str, str] = {}  # turn_id -> kind
+        self._turn_tasks: dict[str, asyncio.Task[Any] | None] = {}  # turn_id -> 该轮 Task
+        self._turn_seq = 0
 
         # 初始化锁（防竞态）
         self._init_lock = asyncio.Lock()
@@ -301,8 +344,11 @@ class Agent:
 
         与 ``is_processing`` 的区别：后者只覆盖 LLM 调用期，工具执行期间为 False；
         本属性覆盖整轮（含工具执行），是空闲泵判断"能否唤醒"的可靠依据。
+
+        事实源是 ``_active_turns``（轮 id → kind 的字典），而非 bool 标志：
+        bool 在并发两轮下会被先结束的一方写坏，字典不会。
         """
-        return self._run_active
+        return bool(self._active_turns)
 
     @property
     def is_chat_round_active(self) -> bool:
@@ -313,7 +359,79 @@ class Agent:
         （如 ``/reload``）必须问"有没有**别的**轮在跑"——判 ``is_run_active``
         会把自己这一轮也算进去，导致空闲时也永远拒绝。
         """
-        return self._chat_rounds > 0
+        return any(k != "command" for k in self._active_turns.values())
+
+    # ── 兼容视图：老代码/测试直接读写这两个名字（生产路径走 _enter_turn/_exit_turn） ──
+    @property
+    def _run_active(self) -> bool:  # pyright: ignore[reportPrivateUsage]
+        return bool(self._active_turns)
+
+    @_run_active.setter
+    def _run_active(self, value: bool) -> None:
+        if value:
+            self._active_turns.setdefault("sim", "sim")
+        else:
+            self._active_turns.pop("sim", None)
+
+    @property
+    def _chat_rounds(self) -> int:  # pyright: ignore[reportPrivateUsage]
+        return sum(1 for k in self._active_turns.values() if k != "command")
+
+    @_chat_rounds.setter
+    def _chat_rounds(self, value: int) -> None:
+        for tid in [t for t, k in self._active_turns.items() if k == "sim"]:
+            del self._active_turns[tid]
+        for i in range(max(0, int(value))):
+            self._active_turns[f"sim{i}"] = "sim"
+
+    @property
+    def current_turn(self) -> dict[str, str] | None:
+        """在跑轮的描述（``{"id","kind"}``；多轮并存时取最早进入的那轮）。
+
+        无轮 → None。诊断/日志用；轮号在同名 journal 行的 ``turn`` 字段里可见。
+        """
+        for tid, kind in self._active_turns.items():
+            return {"id": tid, "kind": kind}
+        return None
+
+    def current_turn_task(self) -> asyncio.Task[Any] | None:
+        """在跑轮所在 asyncio.Task（无轮 → None）。供 cancel 精确打击。"""
+        for tid in self._active_turns:
+            return self._turn_tasks.get(tid)
+        return None
+
+    # ── 轮闸门（单实例单轮不变量） ──────────────────────────────
+
+    def _enter_turn(self, kind: str) -> tuple[str, contextvars.Token[Any]]:
+        """进入一轮：占位 + 绑定 contextvar；已有轮在跑 → ``TurnBusyError``。
+
+        三条入口（process / continue_conversation / process_wakeup）共用，因此
+        **无论前端判据是否正确，并发两轮在 core 层都不可能发生**——这正是本次
+        修复的关键：把不变量放进 core，而不是交给每个前端各自自觉。
+
+        不做排队：排队会把用户消息卡在当前轮背后（唤醒轮可能跑十几分钟），
+        忙时的正确处理由调用方按语义决定——泵让位（返回 None）、人类话语入队
+        （``portal.run.submit``）、其余报明确错误。
+        """
+        if self._active_turns:
+            raise TurnBusyError(kind, self._active_turns)
+        self._turn_seq += 1
+        tid = f"{_TURN_KIND_CHAR.get(kind, 'x')}{self._turn_seq}"
+        self._active_turns[tid] = kind
+        # 无事件循环时（同步单元测试 / 非 asyncio 调用方直接驱动闸门）登记 None：
+        # 「记下 task」只为 cancel 精确打击，缺它不该让轮起不来。
+        try:
+            self._turn_tasks[tid] = asyncio.current_task()
+        except RuntimeError:
+            self._turn_tasks[tid] = None
+        return tid, _current_turn.set((tid, kind))
+
+    def _exit_turn(self, tid: str, token: contextvars.Token[Any]) -> None:
+        """退出一轮：释放占位 + 复位 contextvar（异常路径由 finally 保证调用）。"""
+        self._active_turns.pop(tid, None)
+        self._turn_tasks.pop(tid, None)
+        with contextlib.suppress(ValueError):
+            _current_turn.reset(token)
 
     @property
     def cancelled_by_user(self) -> bool:
@@ -409,15 +527,38 @@ class Agent:
 
     # ============ 中断机制 ============
 
-    def cancel(self) -> None:
-        """请求中断当前处理
+    def cancel(self, force: bool = False) -> bool:
+        """请求中断当前处理 —— 覆盖**任意**在跑的轮（含唤醒轮）。返回是否命中。
 
-        设置中断标记，在下一个循环检查点生效。
-        注意：不会立即中断正在进行的 LLM 请求，
-        请求完成后会检测标记并停止。
+        两道闸：
+          ① 协作式：置 ``_interrupted``，在下一循环检查点生效（LLM 请求会先
+             跑完再停）；
+          ② force=True：同时 ``cancel()`` 在跑轮所在 Task。唤醒轮由空闲泵
+             **内联** await 起（见 ``portal._wake_pump``），前端手里根本没有它的
+             task 引用 —— 不在这里打，用户点"停止"就打不中它（回归现场的直接
+             成因：用户发"停止"，泵轮继续跑到产出下一条 assistant 消息）。
+
+        自我保护：若调用方就是那一轮的 Task（CLI 在同 Task 内 await process，
+        Ctrl-C 信号处理器回调），跳过 ② 退化为协作式——不能自己 cancel 自己。
+
+        **② 命中时不置 ① 标记**：``CancelledError`` 已从 Task 里抛出，协作标记
+        就是多余的了；留着它反而有毒——被取消的轮在 ``finally`` 退出时标记还在，
+        下一轮（可能是一次无关的空闲泵唤醒）在第一个检查点就自杀，产出空回复。
+        回归现场：用户"停止"后，泵的下一轮直接空转。
+
         跨线程安全（GIL 保护原子赋值）。
         """
-        self._interrupted = True
+        hit = bool(self._active_turns)
+        task: asyncio.Task[Any] | None = None
+        if force:
+            task = self.current_turn_task()
+            if task is not None and (task.done() or task is asyncio.current_task()):
+                task = None
+        if task is not None:
+            task.cancel()  # ② 硬打断，标记不必再置（见 docstring）
+        else:
+            self._interrupted = True  # ① 协作式：无 Task 可打（CLI 同 Task / 空闲态）
+        return hit
 
     def _check_interrupted(self) -> None:
         """检查中断标记（纯实例方案）
@@ -720,9 +861,15 @@ class Agent:
         # 命令轮（/xxx 输入）不计入非命令轮计数——命令自己就是靠 _run_active
         # 挡住空闲泵的，门卫要判的是"有没有别的轮"（见 is_chat_round_active）
         is_command_round = user_input.strip().startswith("/")
-        self._run_active = True
-        if not is_command_round:
-            self._chat_rounds += 1
+        try:
+            tid, _turn_tok = self._enter_turn("command" if is_command_round else "user")
+        except TurnBusyError as e:
+            # 命令轮不抛异常：它是用户主动敲的一行，抛出去会变成 CLI traceback /
+            # WS 连接错误。回一句拒绝提示即可 —— 运行中斜杠命令本就该被禁
+            # （数据面入口 portal.run.submit 对命令返回 "rejected_command"）。
+            if is_command_round:
+                return Response(content=f"⚠️ 正在处理请求，命令需在当前轮结束后执行（{e}）")
+            raise
         try:
             await self.ensure_initialized()
 
@@ -748,9 +895,7 @@ class Agent:
                 # #49/#50 contextvar 已复位（正常返回与异常路径均走此 finally）
                 await self.lifecycle.emit(LifecycleHook.ON_CONTEXT_RESTORE, entry="process")
         finally:
-            self._run_active = False
-            if not is_command_round:
-                self._chat_rounds -= 1
+            self._exit_turn(tid, _turn_tok)
 
     async def continue_conversation(self, io: IOChannel | None = None) -> Response:
         """续接模式入口：会话尾部已含未应答的 assistant(tool_calls)/tool 消息时，
@@ -760,8 +905,7 @@ class Agent:
         各入口在启动时消费 handoff 后调用本方法，渲染返回的 Response，
         然后将 state._pending_continue 置回 None。
         """
-        self._run_active = True
-        self._chat_rounds += 1  # 续接轮必进 LLM 循环，属非命令轮
+        tid, _turn_tok = self._enter_turn("continue")
         try:
             await self.ensure_initialized()
 
@@ -777,8 +921,7 @@ class Agent:
                 # #49/#50 同 process：contextvar 复位后观察（异常路径同样触发）
                 await self.lifecycle.emit(LifecycleHook.ON_CONTEXT_RESTORE, entry="continue")
         finally:
-            self._run_active = False
-            self._chat_rounds -= 1
+            self._exit_turn(tid, _turn_tok)
 
     async def process_wakeup(self, io: IOChannel | None = None) -> Response:
         """唤醒轮入口：不追加用户输入，直接进循环消费环顶注入（如邻居铃声）。
@@ -788,8 +931,12 @@ class Agent:
         注入时调用（见 ``portal.run.wake``）。环顶 drain 会把唤醒消息以 user 角色
         落入对话，模型据此自行决定如何响应。
         """
-        self._run_active = True
-        self._chat_rounds += 1  # 唤醒轮消费注入后进 LLM 循环，属非命令轮
+        try:
+            tid, _turn_tok = self._enter_turn("wakeup")
+        except TurnBusyError:
+            # 泵先判 is_run_active 才调本方法，这里兜住「判完 → 起轮」之间的
+            # 竞态窗口：唤醒轮必须无条件让位人类轮，绝不并发。
+            return Response(content="")
         try:
             await self.ensure_initialized()
 
@@ -804,8 +951,7 @@ class Agent:
                 _state_ref.reset(_state_token)
                 await self.lifecycle.emit(LifecycleHook.ON_CONTEXT_RESTORE, entry="wakeup")
         finally:
-            self._run_active = False
-            self._chat_rounds -= 1
+            self._exit_turn(tid, _turn_tok)
 
     async def _process_inner(self, user_input: str, continuation: bool = False) -> Response:
         """处理用户输入的核心逻辑

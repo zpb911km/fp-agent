@@ -140,6 +140,16 @@ fp-webui --reload             # 开发用：uvicorn 热重载
   否则整批事件会被去重器丢弃。缺了它，agent 忙时刷新页面会「卡在一条消息上、只有等空闲再刷才完整」。
   只对**不带 `live=1`** 的旧前端生效（`live=1` 时 `replay` / `turn_replay` 全不发，快照已覆盖到当下）。
 - **热重载 / 新建实例** — 命令面 `/reload` 走 execve 原启动命令；`POST /api/agent/new` 只换内存实例（409 拒绝忙时调用）。
+- **单实例单轮 / 「停止」到底停谁** — core 有硬闸门：同一 Agent 实例任何时刻只允许一轮（`process` /
+  `continue_conversation` / `process_wakeup` 共用 `_enter_turn`，忙时抛 `TurnBusyError`）。因此本模块的忙判据
+  **一律**用 `portal.run.status.is_run_active`，**不能**用 `session_runtime.is_running`——后者只覆盖本模块登记的
+  轮（WS 直发 / reload 续接），空闲泵起的唤醒轮（后台任务终态、邻居消息、排队消费）恒不登记，判据两端会给出
+  相反答案（同一时刻 `/reload` 回「正在处理」、本模块答「空闲」）。旧判据下的症状是「回复完又继续回复」：泵轮
+  跑到一半 + 用户直发 → 两条 LLM 并发 → `assistant` 终答之后又续一条 `assistant(tool_calls)`（上下文序列非法），
+  且用户点「停止」不是打断在跑的轮，而是**再起一轮**。三处据此对齐：WS 直发忙则转 `submit` 入队；
+  `POST /api/chat` 忙时 409；`/api/status` 的 `processing` 计入核心轮。`SessionRuntime.cancel_active()` 先打
+  `portal.run.cancel(force=True)`（core 自己持有在跑轮 Task，能命中泵起的唤醒轮），再兜底 cancel 本地 task；
+  命中的若是核心轮，本模块补发 `cancelled`（否则前端气泡一直转等一个永不到来的 `done`）。
 - **外观** — 深/浅主题（`localStorage.webui_theme`）、迭代器光环与投影装饰（`localStorage.webui_halo`，默认关闭省 GPU）。
 - **前端无构建** — 纯 HTML + CSS + 原生 ESM，无打包步骤；静态引用 `?_t=` 由服务端按**子目录相对路径**取真实 mtime 改写，改完即生效。ESM 入口的版本串取**前端目录树整体状态**（不只是 `index.html` 自身 mtime），否则只改 `js/features/wire.js` 时入口戳不变、浏览器继续用旧模块图。
 - **前端过期可视化** — `core/build.js` 在启动与每次 WS 连上做双信号探测（有 `/api/build` 比 `build` 串，否则比入口 `?_t=`），确认过期才在状态栏亮 `🔄 前端已更新 · 点击刷新`；探测失败不报警，离线/旧后端不制造噪声。连接态与重载完成态**一律只由状态栏承载**，消息流不再挂「已重新连接 / 会话内容已重新同步 / Agent 重载完成」任何一条 🔄 横幅（同一时刻只说一遍；重拉期留白由 `LoadingState` 占位兜住），只保留动作回执「🔄 正在热重启（进程级）…」。

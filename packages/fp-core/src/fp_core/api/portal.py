@@ -154,9 +154,16 @@ class RunPlane:
         finally:
             agent.state._pending_continue = None  # pyright: ignore[reportPrivateUsage] 核内协议，由本层消化
 
-    def cancel(self) -> None:
-        """打断当前处理（原 agent.cancel）"""
-        self._portal._require().cancel()
+    def cancel(self, force: bool = False) -> bool:
+        """打断当前处理 —— 覆盖在跑的任何轮（含唤醒轮）。返回是否命中。
+
+        默认 ``force=False`` = 纯协作式（只置中断标记，行为与旧版一致）。
+        传 ``force=True`` 时同时取消在跑轮的 Task —— 前端想「立即停住」时用：
+        唤醒轮由空闲泵**内联**起，前端手里没有它的 task 引用，不打这一下
+        用户点"停止"就打不中它（回归现场：发"停止"后泵轮继续跑到产出下一条
+        assistant 消息）。详见 ``Agent.cancel``。
+        """
+        return self._portal._require().cancel(force=force)
 
     # ── 斜杠命令 ──────────────────────────────────────────────
 
@@ -671,6 +678,8 @@ class Portal:
         self._wake_pump_interval: float = 0.25
         # 主动唤醒任务（run.submit 入队后立即触发，不等泵 tick）；持有引用防 GC
         self._wake_kick_task: asyncio.Task[None] | None = None
+        # 在跑的唤醒轮（**独立子 Task**，见 _run_wake_round）；持有引用防 GC
+        self._wake_round_task: asyncio.Task[Any] | None = None
 
     # ── 状态 ──────────────────────────────────────────────────
 
@@ -719,13 +728,52 @@ class Portal:
             self._wake_pump_task = asyncio.create_task(self._wake_pump())
 
     async def _stop_wake_pump(self) -> None:
-        """停止空闲泵（ctl.close 时）。"""
+        """停止空闲泵（ctl.close 时）——连同在跑的唤醒轮一起停。"""
         task = self._wake_pump_task
         self._wake_pump_task = None
         if task is not None and not task.done():
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+        # 泵已停 → 在跑的唤醒轮没有别的调度者，关停时一并取消（否则实例关了它还在写）
+        round_task = self._wake_round_task
+        self._wake_round_task = None
+        if round_task is not None and not round_task.done():
+            round_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await round_task
+
+    async def _run_wake_round(self, log: Any) -> None:
+        """起一次唤醒轮（**独立子 Task**）并等它结束。
+
+        为什么必须独立 Task：唤醒轮整轮可能长达十几分钟（一次慢的 LLM 调用）。
+        若在泵 Task 里**内联** await（旧实现），``cancel(force=True)``（用户点
+        "停止"）打中的就是泵本身 → 泵 Task 当场死亡，此后注入再也无人消费：
+        静默失效，比"停不下来"更难查。子 Task 把「停这一轮」与「停调度」解耦，
+        cancel 打的是子 Task，泵只看到自己等的那一轮被打断。
+
+        本方法自身不区分忙碌/无待唤醒 —— ``run.wake()`` 已经做了让位判断。
+        """
+        alive = self._wake_round_task
+        if alive is not None and not alive.done():
+            return  # 已有一轮在飞（泵 tick 与 kick 撞车时）
+        if not self.is_open:
+            return
+        task = asyncio.create_task(self.run.wake(), name="portal_wake_round")
+        self._wake_round_task = task
+        try:
+            await task
+        except asyncio.CancelledError:
+            me = asyncio.current_task()
+            if me is not None and me.cancelling() > 0:
+                raise  # 关停（ctl.close / 泵被取消）—— 跟随取消
+            # 唤醒轮被 cancel(force=True) 打断：调度必须继续活着
+            log.info("[wake] 本轮被中断，调度继续")
+        except Exception as e:  # noqa: BLE001 — 单次失败不得让调度死掉
+            log.warning(f"[wake] 本轮异常（忽略，下次重试）: {e}")
+        finally:
+            if self._wake_round_task is task:
+                self._wake_round_task = None
 
     def _kick_wake(self) -> None:
         """主动唤醒（run.submit 入队后调用）——不等 0.25s 泵 tick。
@@ -740,12 +788,7 @@ class Portal:
         async def _kick() -> None:
             from fp_core.logger import get_logger
 
-            try:
-                await self.run.wake()
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:  # noqa: BLE001 — kick 不得因单次失败而死
-                get_logger().warning(f"[wake-kick] 主动唤醒失败（忽略，泵兜底重试）: {e}")
+            await self._run_wake_round(get_logger())
 
         self._wake_kick_task = asyncio.create_task(_kick())
 
@@ -756,12 +799,7 @@ class Portal:
         log = get_logger()
         while True:
             await asyncio.sleep(self._wake_pump_interval)
-            try:
-                await self.run.wake()
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:  # noqa: BLE001 — 泵不得因单次失败而死
-                log.warning(f"[wake-pump] 唤醒失败（忽略，下次重试）: {e}")
+            await self._run_wake_round(log)
 
     # ── 事件订阅 ──────────────────────────────────────────────
 

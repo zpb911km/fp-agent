@@ -2266,6 +2266,9 @@ class ACPServer:
             # 后来者只看到「还在等」（规范没有必须并发的 MUST）。
             async with self._turn_lock:
                 self._active = st
+                # _turn_lock 只串行**本进程自己起的**轮；空闲泵起的唤醒轮不走
+                # 这把锁 —— 让位等待，别撞上 core 的单轮闸门。
+                await self._await_core_idle()
                 cwd_token: Token[str | None] | None = None
                 try:
                     cwd_token = self._enter_session(st)
@@ -2279,6 +2282,30 @@ class ACPServer:
         finally:
             st.busy = False
             st.task = None
+
+    async def _await_core_idle(self, timeout: float = 30.0) -> None:
+        """等 core 的执行槽空出来（唤醒轮可能正被空闲泵**内联**运行）。
+
+        ACP 的 ``_turn_lock`` 只串行本进程自己起的轮（prompt / continue_），
+        而唤醒轮由 portal 空闲泵在泵 task 里内联 await，不经过这把锁。core 现在
+        硬拦「单实例单轮」（``TurnBusyError``），所以这里**让位等待**而不是撞上去：
+        人类 prompt 优先于后台唤醒，但要等它把当前那次 LLM 调用跑完为止。
+
+        有界（默认 30s）——超时回请求错误，而不是无限占着 _turn_lock。
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        warned = False
+        while portal.run.status.is_run_active:
+            if loop.time() > deadline:
+                raise _ACPRPCError(
+                    _RPC_INVALID_REQUEST,
+                    "实例正有一轮在跑（可能是后台唤醒轮），请稍后重试",
+                )
+            if not warned:
+                self._log("⏳ core 正被唤醒轮占用，prompt 排队等待执行槽空闲")
+                warned = True
+            await asyncio.sleep(0.05)
 
     async def _run_turn(self, st: _SessionState, user_prompt: str) -> dict[str, Any]:
         """跑一轮对话（调用方已持有 _turn_lock 且已进入该会话）。

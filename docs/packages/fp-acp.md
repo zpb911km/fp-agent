@@ -141,6 +141,9 @@ Agent → 客户端的推送与请求（同一条 `stdout` 上反向流动）：
 - **跨会话并发 = 排队**：`_turn_lock` 串行占用 core 的唯一执行槽，两个会话同时要跑时第二个排队等待
   （规范只要求「会话可并存」，没有「必须并发」的 MUST）。**同会话**并发 prompt 仍是客户端 bug → `-32600`。
   真并发（每会话独立 Agent / 进程级隔离）未做，属二期。
+  注意 `_turn_lock` 只串行**本进程自己起的**轮：空闲泵起的唤醒轮不走这把锁，而 core 有单实例单轮硬闸门
+  （`TurnBusyError`）。故起轮前先 `_await_core_idle()`（有界 30s）**让位等待**——人类 prompt 优先于后台
+  唤醒轮，但要等它把手上那次 LLM 调用跑完；超时回请求错误，而不是无限占着 `_turn_lock`。
 - **reload 续接**：`reload` 经 `execve` 重启而 stdio 连接不变，客户端不会重发 `initialize`——
   协商到的客户端能力存入 `FP_ACP_CLIENT_CAPS` 随 exec 继承，挂起的 `session/prompt` 由新实例补发 chunk
   与 `stopReason`，客户端无需重试。详见索引文档。

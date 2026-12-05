@@ -237,3 +237,66 @@ async def test_wake_pump_reports_background_job_completion(tmp_path: Path, monke
         assert calls, "报告轮应触发一次 LLM 调用"
     finally:
         await p.ctl.close()
+
+
+@pytest.mark.asyncio
+async def test_wake_round_force_cancel_keeps_pump_alive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """用户"停止"打到**唤醒轮** → 调度必须继续活着，且下一轮照常消费注入。
+
+    回归现场 s_261204_151527570029：唤醒轮由泵**内联** await 起，前端手里没有
+    它的 task 引用，于是点"停止"打不中它（泵轮继续跑到产出下一条 assistant
+    消息）。修法是给唤醒轮开独立子 Task（``_run_wake_round``），但必须同时满足：
+
+      ① 泵本身不死 —— 若 cancel 打中泵，注入从此无人消费，是**静默失效**，
+         比"停不下来"更难查；
+      ② 被取消的轮不给下一轮留毒（``cancel(force=True)`` 不置协作标记）——
+         否则下一轮在第一个检查点自杀，产出空回复。
+
+    两条一起断言，才能证明"停这一轮"与"停调度"真的解耦了。
+    """
+    from fp_core.api.portal import Portal
+
+    sessions = tmp_path / "sessions"
+    sessions.mkdir(exist_ok=True)
+    monkeypatch.setattr(cfg, "SESSIONS_DIR", str(sessions))
+    monkeypatch.setattr(session_mod, "SESSIONS_DIR", str(sessions))
+
+    p = Portal()
+    await p.ctl.open(enable_log=False)
+    try:
+        agent = p._require()
+        gate = asyncio.Event()  # 卡住第一轮，制造「轮在飞」的窗口
+        st: dict[str, Any] = {"slow": True}
+
+        async def mock_chat(messages: Any, tools: Any = None, **kw: Any) -> LLMResult:
+            if st["slow"]:
+                await gate.wait()
+            return LLMResult(message={"role": "assistant", "content": "ok"}, usage=None)
+
+        agent._llm.chat = mock_chat
+
+        jobs.inject_event("peer_ring", "【铃声】第一响", wake=True)
+        for _ in range(60):
+            await asyncio.sleep(0.05)
+            if agent.is_run_active:
+                break
+        assert agent.is_run_active is True, "空闲泵应起一轮消费注入"
+        pump = p._wake_pump_task
+        assert pump is not None and not pump.done()
+
+        assert p.run.cancel(force=True) is True, "应命中在跑的唤醒轮"
+        for _ in range(60):
+            await asyncio.sleep(0.05)
+            if not agent.is_run_active:
+                break
+        assert agent.is_run_active is False, "唤醒轮应被强制打断"
+        assert p._wake_pump_task is pump and not pump.done(), "泵必须继续调度（不得被打死）"
+
+        st["slow"] = False  # 后续轮快速返回
+        jobs.inject_event("peer_ring", "【铃声】第二响", wake=True)
+        await asyncio.sleep(0.8)  # > 泵间隔（0.25s）
+        contents = [m.get("content", "") for m in agent.state.conversation.messages]
+        assert any("第二响" in c for c in contents), "打断后泵必须仍能消费新注入（非静默失效）"
+        assert not jobs.has_pending_wake()
+    finally:
+        await p.ctl.close()

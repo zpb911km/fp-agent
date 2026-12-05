@@ -169,7 +169,9 @@ class _FakePortal:
         self.ctl.sessions = sessions  # type: ignore[attr-defined]
         self.ctl.plugins = plugins if plugins is not None else _FakePlugins()  # type: ignore[attr-defined]
         run = type("Run", (), {})()
-        run.status = type("S", (), {"session_id": "sess_test"})()
+        # is_run_active 必须给：ACP 的串行锁只管自己起的轮，进入 _run_turn 前
+        # 还要问 core「有没有别的轮在跑」（唤醒轮由空闲泵内联起，不走这把锁）。
+        run.status = type("S", (), {"session_id": "sess_test", "is_run_active": False})()
         # 命令层：session/set_config_option 走 `run.command("/model <id>")`。
         # commands 决定「/model 是否安装」，on_command 决定命令做了什么副作用。
         run.commands = dict(commands or {})

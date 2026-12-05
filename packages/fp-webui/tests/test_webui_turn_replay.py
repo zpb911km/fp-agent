@@ -82,7 +82,9 @@ class _FakeRun:
     def __init__(self, bus: EventBus) -> None:
         self.bus = bus
         self.transcript: list[dict[str, Any]] = []
-        self.status = SimpleNamespace(session_id="sess-replay", cancelled=False, model="fake")
+        # is_run_active 必须给：WS 忙判据 = is_running **或** core 的在跑轮
+        # （唤醒轮由空闲泵内联起，本模块的 is_running 看不见它）。
+        self.status = SimpleNamespace(session_id="sess-replay", cancelled=False, model="fake", is_run_active=False)
         self.release = asyncio.Event()
         self.sent_chunks = 0
 

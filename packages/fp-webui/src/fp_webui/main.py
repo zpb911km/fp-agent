@@ -52,7 +52,15 @@ except ImportError as e:
     sys.exit(1)
 
 # ── 唯一接口组导入（协议 §5：前端只许 fp_core.api + 纯工具模块） ──
-from fp_core.api import KW_SHOW, SUMMARY_LIMIT, ExitReason, RestIO, WebSocketIO, portal
+from fp_core.api import (
+    KW_SHOW,
+    SUMMARY_LIMIT,
+    ExitReason,
+    RestIO,
+    TurnBusyError,
+    WebSocketIO,
+    portal,
+)
 from fp_core.logger import get_logger
 from fp_webui.bridge import WebUIBridge
 from fp_webui.protocol import SCHEMA
@@ -111,11 +119,21 @@ class SessionRuntime:
         return portal.run.reply(text, ask_id)
 
     def cancel_active(self) -> bool:
-        """取消当前处理任务；返回是否找到了可取消的任务"""
+        """打断当前处理（含**唤醒轮**）；返回是否命中任何在跑轮。
+
+        腿一：``portal.run.cancel(force=True)`` —— core 自己记着在跑轮的 task，
+        能打中空闲泵**内联**起的唤醒轮；本类的 ``active_task`` 对它一无所知
+        （旧实现只打 active_task，于是泵轮根本停不下来，用户点"停止"后它继续
+        跑到产出下一条 assistant 消息 —— 这就是"无法停止"的观感来源）。
+        腿二：兜底取消本类登记的 WS 直发任务（双保险，幂等）。
+        """
+        hit = False
+        with suppress(Exception):
+            hit = bool(portal.run.cancel(force=True))
         if self.is_running and self.active_task is not None:
             self.active_task.cancel()
-            return True
-        return False
+            hit = True
+        return hit
 
     def release(self) -> None:
         """任务结束后释放登记（由处理任务的 finally 调用）"""
@@ -512,7 +530,9 @@ async def health_check() -> dict[str, Any]:
         "agent": _st.model,
         "session": _st.session_id,
         "subscribers": event_bus.subscriber_count,
-        "processing": session_runtime.is_running,
+        # 忙判据必须含 core 侧的轮（唤醒轮/排队消费轮不经 SessionRuntime 登记），
+        # 否则外部探针在真忙时答「空闲」——与轮闸门同一口径。
+        "processing": session_runtime.is_running or bool(_st.is_run_active),
         "run_id": event_bus.run_id,
     }
 
@@ -648,6 +668,11 @@ async def send_message(body: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="消息不能为空")
 
     await ensure_agent()
+
+    # 单实例单轮：忙时明确拒绝（REST 无排队语义，交调用方决定重试/轮询）。
+    # 只判本端点是错的——唤醒轮同样占用实例，外部 REST 调用必须看见它。
+    if portal.run.status.is_run_active:
+        raise HTTPException(status_code=409, detail="实例正有一轮在跑，请稍后重试")
 
     # 发送消息时启动一个独立的后台任务来处理
     # 前端通过 WebSocket 接收实时更新
@@ -1712,7 +1737,12 @@ async def websocket_chat(
                     continue
 
                 # ── 运行中：不拒绝，走 submit 入队（环顶穿插，同 CLI 协议）──
-                if session_runtime.is_running:
+                # 忙判据 = session_runtime.is_running **或** core 的 is_run_active。
+                # 前者只覆盖经本模块登记的轮（WS 直发 / reload 续接）；唤醒轮
+                # （后台任务终态 / 邻居消息 / 排队消费）由 portal 内部起，这里恒
+                # False —— 旧判据下"泵轮跑到一半 + 用户直发"会两条轮并行（回归
+                # 现场：两条 LLM 调用同时在飞，assistant 终答后又续一条）。
+                if session_runtime.is_running or portal.run.status.is_run_active:
                     result = await portal.run.submit(content)
                     if result == "queued":
                         # 总线广播（非直发）：全部设备渲染 ⏳ 气泡，
@@ -1758,6 +1788,12 @@ async def websocket_chat(
                             })
                     except asyncio.CancelledError:
                         await event_bus.publish({"type": "cancelled"})
+                    except TurnBusyError as e:
+                        # 单实例单轮闸门兜底：判据复查与起轮之间被挤进了一轮。
+                        # 明确报错而不是静默并行——两条轮会写坏上下文序列
+                        # （assistant 终答后紧跟 assistant(tool_calls)）。
+                        await event_bus.publish({"type": "error", "error": str(e)})
+                        await event_bus.publish({"type": "done", "error": str(e)})
                     except Exception as e:
                         await event_bus.publish({"type": "error", "error": str(e)})
                         await event_bus.publish({"type": "done", "error": str(e)})
@@ -1776,7 +1812,13 @@ async def websocket_chat(
                 # tool 执行 except 块捕获 → 标记 _cancelled_by_user = True
                 # → process() 正常返回 → process_and_notify 检查标记 → 发布 cancelled。
                 # 不重新抛出异常，避免 CLI 的 except CancelledError: break 误退出。
-                session_runtime.cancel_active()
+                hit = session_runtime.cancel_active()
+                # 打中的若是**核心侧的轮**（空闲泵起的唤醒轮 / 排队消费轮），
+                # 本模块没登记任何任务 → process_and_notify 不会跑 → "cancelled"
+                # 事件没人发，前端气泡会一直转。此处补发（WS 直发轮由
+                # process_and_notify 的 CancelledError 分支负责，不重复）。
+                if hit and not session_runtime.is_running:
+                    await event_bus.publish({"type": "cancelled"})
 
             elif data.get("type") == "ping":
                 await websocket.send_json({"type": "pong"})
