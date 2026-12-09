@@ -245,7 +245,7 @@ class ConversationState:
             if msg.get("role") == "system" and i == 0:
                 continue  # system prompt 由 SessionStore 重新加载
             save_msg = {"role": msg["role"], "content": msg.get("content", "")}
-            for k in ("tool_calls", "tool_call_id", "reasoning_content"):
+            for k in ("tool_calls", "tool_call_id", "reasoning_content", "server_tool_calls", "annotations"):
                 if msg.get(k):
                     save_msg[k] = msg[k]
             result.append(save_msg)

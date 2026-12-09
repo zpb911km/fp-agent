@@ -64,7 +64,7 @@ class ToolCall:
 class Message:
     """非流式响应中的 message"""
 
-    __slots__ = ("role", "content", "tool_calls", "reasoning_content")
+    __slots__ = ("role", "content", "tool_calls", "reasoning_content", "server_tool_calls", "annotations")
 
     def __init__(self, data: dict[str, Any]):
         self.role: str = data.get("role", "assistant")
@@ -90,6 +90,13 @@ class Message:
         self.tool_calls: list[ToolCall] | None = None
         if raw_tool_calls:
             self.tool_calls = [ToolCall(tc) for tc in raw_tool_calls]
+        # 服务端工具（DeepSeek 服务端搜索等）：原样存原始 dict，不做内部
+        # 结构解析——结构由消费方按需取用，服务端字段变动不炸解析层。
+        # 其它 provider 无此字段 → None，解析层天然零影响。
+        raw_stc = data.get("server_tool_calls")
+        self.server_tool_calls: list[dict[str, Any]] | None = raw_stc if raw_stc else None
+        raw_ann = data.get("annotations")
+        self.annotations: list[dict[str, Any]] | None = raw_ann if raw_ann else None
 
 
 class MessageChoice:
@@ -125,9 +132,19 @@ class StreamChunk:
       - tool_calls: 工具调用增量（list[dict] | None）
       - finish_reason: 结束原因（str | None）
       - usage: 用量统计（仅在最后 chunk 出现，dict | None）
+      - server_tool_calls / annotations: 服务端工具结果（DeepSeek 实测：
+        在末 chunk 的 delta 里**整体一次性下发**，非增量累积）
     """
 
-    __slots__ = ("content", "reasoning_content", "tool_calls", "finish_reason", "usage")
+    __slots__ = (
+        "content",
+        "reasoning_content",
+        "tool_calls",
+        "finish_reason",
+        "usage",
+        "server_tool_calls",
+        "annotations",
+    )
 
     def __init__(self, data: dict[str, Any]):
         choice: dict[str, Any] = cast(dict[str, Any], (data.get("choices") or [{}])[0])
@@ -141,6 +158,11 @@ class StreamChunk:
             self.tool_calls = raw_tc
         self.finish_reason: str | None = choice.get("finish_reason")
         self.usage: dict[str, Any] | None = data.get("usage")
+        # 服务端工具字段（末 chunk 整体下发；其它 provider 无 → None）
+        raw_stc = delta.get("server_tool_calls")
+        self.server_tool_calls: list[dict[str, Any]] | None = raw_stc if raw_stc else None
+        raw_ann = delta.get("annotations")
+        self.annotations: list[dict[str, Any]] | None = raw_ann if raw_ann else None
 
 
 # ═══════════════════════════════════════════════════════════════

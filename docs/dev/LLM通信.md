@@ -84,6 +84,24 @@ async def create(
 - HTTP 非 200 状态码 → `APIError("API 返回 {status}: ...")`
 - JSON 解析失败 → `APIError("响应 JSON 解析失败: ...")`
 
+### 服务端工具（server-side tools）
+
+`tools` 除 function schema 外，还可携带**服务端工具声明**（DeepSeek 实测支持）：
+`{"type": "deepseek_web_search"}`。模型自主判断是否搜索，由服务端执行并
+把结果内嵌在响应里，客户端零执行。声明**必须按 provider 隔离注入**
+（硅基流动等 provider 对未知 tools type 直接 400），开关见
+`LLM_PROVIDERS.<provider>.server_tools`（配置系统）。
+
+响应侧新增两个字段（`Message` / `StreamChunk` 均已解析，原样存 dict）：
+
+| 字段 | 形态 | 说明 |
+|------|------|------|
+| `server_tool_calls` | `[{index, calls: [{id, type, kind, action: {queries}, status, sources: [{url, title, snippet}]}]}]` | 服务端已完成的调用 + 内嵌结果；流式下在**末 chunk delta 整体下发**（非增量） |
+| `annotations` | `[{type: "url_citation", url_citation: {url, title, start_index, end_index}}]` | 内联引用（带字符区间），供展示层做引用卡片 |
+
+消费方：agent 主循环对 `server_tool_calls` 跳过本地执行器，按内嵌 sources
+合成 tool message（不触发 ON_TOOL_* 生命周期）；详见《引擎》。
+
 ---
 
 ### 返回类型

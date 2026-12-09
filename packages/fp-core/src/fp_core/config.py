@@ -359,6 +359,45 @@ def _resolve_fp_model(spec: str, providers: dict[str, dict[str, Any]]) -> dict[s
 _fp_model_miss: str = ""
 
 
+def get_active_provider_name() -> str | None:
+    """当前激活 LLM 的 provider 名（供 provider 级功能开关用，如服务端工具注入）。
+
+    解析优先级与 resolve_active_llm 一致：FP_MODEL（"provider/model" 精确形式；
+    裸模型名按激活项/全表唯一命中消歧）→ ACTIVE_LLM → 顶层三键推导。
+    解析失败 / 无 providers 表 → None（调用方按"无服务端工具"处理，请求不变）。
+    """
+    providers = get_llm_providers()
+    if not providers:
+        return None
+    fp_spec = os.environ.get("FP_MODEL", "").strip()
+    if fp_spec:
+        if "/" in fp_spec:
+            pair = _split_active(fp_spec)
+            if pair and pair[0] in providers:
+                return pair[0]
+        else:
+            active = _split_active(str(_value(ACTIVE_LLM_KEY, "") or ""))
+            if active and fp_spec in providers.get(active[0], {}).get("models", {}):
+                return active[0]
+            hits = [p for p, pd in providers.items() if fp_spec in pd.get("models", {})]
+            if len(hits) == 1:
+                return hits[0]
+    active = _split_active(str(_value(ACTIVE_LLM_KEY, "") or ""))
+    if active and active[0] in providers:
+        return active[0]
+    inferred = infer_active_from_top(
+        providers,
+        str(_value("LLM_MODEL", "") or ""),
+        str(_value("LLM_API_BASE_URL", "") or ""),
+        _value("LLM_API_KEY", ""),
+    )
+    if inferred:
+        pair = _split_active(inferred)
+        if pair and pair[0] in providers:
+            return pair[0]
+    return None
+
+
 def resolve_active_llm() -> dict[str, Any] | None:
     """解析当前激活 LLM 的完整参数。
 

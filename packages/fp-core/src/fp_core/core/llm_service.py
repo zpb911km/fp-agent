@@ -232,6 +232,12 @@ class LLMService:
                 }
                 for tc in message.tool_calls
             ]
+        # 服务端工具结果（DeepSeek 服务端搜索等）：随消息保留，供 agent 主
+        # 循环消费（跳过本地执行器）与历史回传。其它 provider 无此字段。
+        if getattr(message, "server_tool_calls", None):
+            msg["server_tool_calls"] = message.server_tool_calls
+        if getattr(message, "annotations", None):
+            msg["annotations"] = message.annotations
 
         return LLMResult(message=msg, usage=usage)
 
@@ -312,6 +318,9 @@ class LLMService:
         content_chunks: list[str] = []
         reasoning_chunks: list[str] = []
         tool_call_acc: dict[int, dict[str, Any]] = {}  # index → {id, type, function: {name, arguments}}
+        # 服务端工具结果（DeepSeek 实测：末 chunk delta 整体下发，非增量）
+        server_tool_calls: list[dict[str, Any]] | None = None
+        annotations: list[dict[str, Any]] | None = None
 
         async for chunk in self._client.chat.completions.create_stream(**kwargs):
             # ── 文本 token ──
@@ -349,6 +358,12 @@ class LLMService:
             if chunk.usage:
                 yield StreamEvent(type="usage", data=chunk.usage)
 
+            # ── 服务端工具结果（末 chunk 整体下发；last-wins 即可） ──
+            if chunk.server_tool_calls:
+                server_tool_calls = chunk.server_tool_calls
+            if chunk.annotations:
+                annotations = chunk.annotations
+
         # ── 构造完整 assistant_msg ──
         content = "".join(content_chunks)
         msg: dict[str, Any] = {"role": "assistant", "content": content}
@@ -368,6 +383,10 @@ class LLMService:
                 for idx in sorted(tool_call_acc.keys())
                 for acc in [tool_call_acc[idx]]
             ]
+        if server_tool_calls:
+            msg["server_tool_calls"] = server_tool_calls
+        if annotations:
+            msg["annotations"] = annotations
 
         yield StreamEvent(type="done", data=msg)
 

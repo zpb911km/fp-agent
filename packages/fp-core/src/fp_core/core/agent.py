@@ -573,6 +573,64 @@ class Agent:
 
     # ============ LLM 调用（含 IO 展示） ============
 
+    def _server_tool_decls(self) -> list[dict[str, Any]]:
+        """当前激活 LLM 的服务端工具声明（provider 级开关 server_tools）。
+
+        config LLM_PROVIDERS.<provider>.server_tools = ["deepseek_web_search", ...]
+        → [{"type": "deepseek_web_search"}, ...]。未配置 / provider 不明 →
+        空列表（请求字节级不变）。实测：硅基流动等 provider 对未知 tools
+        type 直接 400，故注入必须按 provider 硬隔离，绝不全局透传。
+        """
+        from fp_core import config as _cfg
+
+        provider = _cfg.get_active_provider_name()
+        if not provider:
+            return []
+        entry = _cfg.get_llm_providers().get(provider) or {}
+        raw = entry.get("server_tools")
+        if not isinstance(raw, list):
+            return []
+        decls: list[dict[str, Any]] = []
+        for t in cast("list[Any]", raw):
+            if isinstance(t, dict):
+                decls.append(cast("dict[str, Any]", t))
+            else:
+                decls.append({"type": str(t)})
+        return decls
+
+    @staticmethod
+    def _format_server_tool_result(sc: dict[str, Any]) -> tuple[str, str]:
+        """把一条服务端工具调用（server_tool_calls 元素）格式化为 tool message。
+
+        Returns:
+            (tool_call_id, 文本)：id 取内嵌 calls 的 id（缺省按 index 合成，
+            保证 tool message 与 assistant 的服务端调用可对账）；文本为
+            查询词 + sources（标题/URL/摘要），供模型多轮回读与审计。
+        """
+        calls = cast("list[dict[str, Any]]", sc.get("calls") or [])
+        parts: list[str] = []
+        used_id = ""
+        for i, c in enumerate(calls):
+            cid = str(c.get("id") or f"srvtoolu_s_{sc.get('index', 0)}_{i}")
+            used_id = used_id or cid
+            action = cast("dict[str, Any]", c.get("action") or {})
+            queries = cast("list[str]", action.get("queries") or [])
+            if queries:
+                parts.append(f"[服务端搜索] 查询: {'; '.join(queries)}")
+            else:
+                parts.append("[服务端搜索]")
+            for s in cast("list[dict[str, Any]]", c.get("sources") or []):
+                title = str(s.get("title") or s.get("url") or "").strip()
+                url = str(s.get("url") or "")
+                snippet = str(s.get("snippet") or "").strip().replace("\n", " ")
+                line = f"- {title} — {url}" if title or url else "- (无来源)"
+                if snippet:
+                    line += f"\n  {snippet[:300]}"
+                parts.append(line)
+        if not parts:
+            parts.append("[服务端工具]（无内嵌结果）")
+        return used_id, "\n".join(parts)
+
     async def _invoke_llm(
         self, context: list[dict[str, Any]], silent: bool = False
     ) -> tuple[dict[str, Any], dict[str, Any] | None]:
@@ -599,10 +657,14 @@ class Agent:
         _llm_exc: BaseException | None = None
         usage: dict[str, Any] | None = None
         assistant_msg: dict[str, Any] | None = None
+        # 服务端工具声明按 provider 注入（config LLM_PROVIDERS.<p>.server_tools）；
+        # 未声明的 provider 保持原样——请求字节级不变。
+        _tools = self._tool_exec.get_definitions() + self._server_tool_decls()
+
         try:
             async for event in self._llm.chat_stream(
                 context,
-                tools=cast("list[dict[str, Any]] | None", self._tool_exec.get_definitions()),  # type: ignore[reportUnknownMemberType]
+                tools=cast("list[dict[str, Any]] | None", _tools),  # type: ignore[reportUnknownMemberType]
             ):
                 if event.type == "content":
                     if not silent:
@@ -1342,6 +1404,19 @@ class Agent:
             # ── 处理工具调用 ──
             tool_calls = assistant_msg.get("tool_calls", [])
             tool_interrupted = False
+
+            # ── 服务端工具调用（DeepSeek 服务端搜索等）：服务端已执行，
+            #    跳过本地执行器与 ON_TOOL_* 生命周期，直接消费响应内嵌的
+            #    sources 合成 tool message（保持对话序列合法）。纯服务端轮
+            #    无客户端 tool_calls → 自然落入下方终答 break；若同轮还有
+            #    客户端工具调用，其处理块继续照常执行。──
+            server_calls = cast("list[dict[str, Any]]", assistant_msg.get("server_tool_calls") or [])
+            if server_calls:
+                for sc in server_calls:
+                    sc_id, text = self._format_server_tool_result(sc)
+                    await self._append_tool_message(sc_id, text)
+                self.io.info(f"🔍 服务端工具已执行: {len(server_calls)} 项（无需本地执行）")
+
             if tool_calls:
                 sel_tool_names = [tc["function"]["name"] for tc in tool_calls]
                 ctx = await self.lifecycle.emit(LifecycleHook.ON_TOOL_SELECT, tools=sel_tool_names)
