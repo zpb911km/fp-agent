@@ -183,6 +183,14 @@ fp-webui
 - 历史会话渲染同构：tool 消息折叠为行，内嵌在前一张助手卡片内
 - 纯工具调用轮（无思考/正文）懒建空卡片，只留 header 与工具行
 
+**服务端工具**（DeepSeek 服务端搜索等，由服务端执行、不经本地执行器）：
+
+- `server_tool_call` → 紧凑搜索行 `🔍 搜索: q1 · q2`（查询词可见）
+- `server_tool_result` → 行内 completed + 来源列表（`[N] title — url`，可点击）
+- 答案气泡底部**引用卡片**：`llm_end` 的 `annotations`（url_citation）与
+  `server_tool_result` 的 sources 双源合流，live 与历史重放共用同一渲染
+- 服务端工具行与本地工具行同锁串行，视觉一致
+
 ### 3.4 侧边栏与历史会话
 
 会话列表是**常驻左侧边栏**（不是浮层），`☰` 折叠；窄屏下退化为抽屉 +

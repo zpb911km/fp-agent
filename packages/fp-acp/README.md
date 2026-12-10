@@ -66,6 +66,13 @@ Agent → 客户端的推送与请求（同一条 `stdout` 上反向流动）：
 - `elicitation/create` 请求：仅当客户端在 `initialize` 中声明了
   `clientCapabilities.elicitation.form` 时才发起（`ask_user` 的带内问答）。
 
+**服务端工具**（DeepSeek 服务端搜索等）：core 的 `server_tool_call` /
+`server_tool_result` io 方法在 ACP 侧映射为 `tool_call`（`kind: "search"`，
+title `🔍 搜索: q1 · q2`）+ `tool_call_update`（`status: "completed"`，
+content 块列出来源 `[N] title — url`），由客户端原生渲染卡片。
+服务端工具**不走** `ON_TOOL_*` 生命周期钩子（避免插件误拦截服务端调用），
+ACPIO 的实现在 io 方法直发路径上。
+
 **版本协商**：客户端声明 `protocolVersion`，本端只支持 `1`（v2 仍是 Draft）——
 匹配则回显 `1`；请求更高版本时回 `1`，是否继续由客户端决定，绝不假装支持。
 

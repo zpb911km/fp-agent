@@ -17,7 +17,7 @@ import asyncio
 import secrets
 import time
 from collections import deque
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from fp_core.core.lifecycle import HookContext, LifecycleHook
 from fp_core.logger import get_logger
@@ -226,9 +226,10 @@ class EventBridge(Plugin):
         response = kwargs.get("response")
         annotations: list[Any] = []
         if isinstance(response, dict):
-            raw_annotations = response.get("annotations")
+            resp = cast("dict[str, Any]", response)
+            raw_annotations = resp.get("annotations")
             if isinstance(raw_annotations, list):
-                annotations = list(raw_annotations)
+                annotations = cast("list[Any]", raw_annotations)
         await self._emit(
             "llm_end",
             content=kwargs.get("content", ""),

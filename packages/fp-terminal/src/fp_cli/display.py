@@ -440,7 +440,11 @@ class LLMStreamer:
                 self._clear_live()
                 self._exit_live()
             self._thinking = False
-            text = f"{tui_glyph('server_tool')} 搜索: {' · '.join(queries)}" if queries else f"{tui_glyph('server_tool')} 服务端工具"
+            text = (
+                f"{tui_glyph('server_tool')} 搜索: {' · '.join(queries)}"
+                if queries
+                else f"{tui_glyph('server_tool')} 服务端工具"
+            )
             self._safe_print(apply_style(text, "llm_tool"))
 
     async def server_tool_result(self, sources: list[dict[str, Any]]) -> None:

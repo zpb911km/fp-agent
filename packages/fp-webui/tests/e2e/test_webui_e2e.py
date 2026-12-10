@@ -409,10 +409,19 @@ def test_12c_server_tool_card_and_citations(page, errlog):
     expect(row.locator(".tool-state-icon")).to_have_text("⏳")
 
     # ② 结果事件 → 完成态 + 来源列表
-    _dispatch(page, {"type": "server_tool_result", "sources": [
-        {"title": "DeepSeek Docs", "url": "https://api-docs.deepseek.com",
-         "snippet": "Server-side tools documentation"},
-    ]})
+    _dispatch(
+        page,
+        {
+            "type": "server_tool_result",
+            "sources": [
+                {
+                    "title": "DeepSeek Docs",
+                    "url": "https://api-docs.deepseek.com",
+                    "snippet": "Server-side tools documentation",
+                },
+            ],
+        },
+    )
     expect(row).to_have_class(re.compile(r"\bcollapsed\b"))
     expect(row.locator(".tool-state-icon")).to_have_text("✅")
     expect(row.locator(".server-source-title")).to_have_text("DeepSeek Docs")
@@ -420,23 +429,45 @@ def test_12c_server_tool_card_and_citations(page, errlog):
 
     # ③ llm_end 带 annotations → 参考来源面板（幂等：重复不堆叠）
     _dispatch(page, {"type": "chunk", "content": "根据文档 "})
-    _dispatch(page, {"type": "llm_end", "content": "根据文档，服务端工具由模型自主触发。",
-                     "annotations": [
-                         {"type": "url_citation",
-                          "url_citation": {"url": "https://api-docs.deepseek.com",
-                                           "title": "DeepSeek Docs",
-                                           "start_index": 3, "end_index": 8}},
-                     ]})
+    _dispatch(
+        page,
+        {
+            "type": "llm_end",
+            "content": "根据文档，服务端工具由模型自主触发。",
+            "annotations": [
+                {
+                    "type": "url_citation",
+                    "url_citation": {
+                        "url": "https://api-docs.deepseek.com",
+                        "title": "DeepSeek Docs",
+                        "start_index": 3,
+                        "end_index": 8,
+                    },
+                },
+            ],
+        },
+    )
     panel = page.locator(".citations-panel")
     expect(panel).to_be_visible()
     expect(panel.locator(".citation-title")).to_have_text("DeepSeek Docs")
-    _dispatch(page, {"type": "llm_end", "content": "根据文档，服务端工具由模型自主触发。",
-                     "annotations": [
-                         {"type": "url_citation",
-                          "url_citation": {"url": "https://api-docs.deepseek.com",
-                                           "title": "DeepSeek Docs",
-                                           "start_index": 3, "end_index": 8}},
-                     ]})
+    _dispatch(
+        page,
+        {
+            "type": "llm_end",
+            "content": "根据文档，服务端工具由模型自主触发。",
+            "annotations": [
+                {
+                    "type": "url_citation",
+                    "url_citation": {
+                        "url": "https://api-docs.deepseek.com",
+                        "title": "DeepSeek Docs",
+                        "start_index": 3,
+                        "end_index": 8,
+                    },
+                },
+            ],
+        },
+    )
     expect(page.locator(".citations-panel")).to_have_count(1), "重复 llm_end 堆叠了第二块引用面板"
 
     assert not errlog["pageerror"], f"服务端工具卡片出现 JS 报错: {errlog['pageerror']}"

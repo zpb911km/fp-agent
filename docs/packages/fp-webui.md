@@ -177,11 +177,15 @@ REST 走 `Authorization: Bearer <token>`（`/api/auth`、`/api/health` 白名单
 WebSocket `ws://host:port/ws/chat?token=<token>&seq=<int>&run_id=<str>`：
 
 - 客户端 → 服务端：`message`（`{type,content}`，运行中自动转 `submit` 入队）、`cancel`、`ping`
-- 服务端 → 客户端（全表 31 个 type，单一事实源 `fp_webui/protocol.py`；主要项）：
+- 服务端 → 客户端（全表 34 个 type，单一事实源 `fp_webui/protocol.py`；主要项）：
   - 连接：`connected`（含 `sub_id`/`run_id`/`seq`/`replay`/`resync`/`replay_base`/`live`/`processing`/`pending_ask`）、`ping`/`pong`
   - 前端自产（不经网络，登记在 `protocol.py` 的 `local` 方向）：`live_resync`（seq 断档 → 重取在途快照）
-  - 流式：`llm_start`、`thinking_content`、`chunk`、`stream_end`、`llm_end`、`info`、`warning`
+  - 流式：`llm_start`、`thinking_content`、`chunk`、`stream_end`、`llm_end`（含 `annotations` 引用区间）、`info`、`warning`
   - 工具：`tool_select`、`tool_call`、`tool_result`
+  - 服务端工具：`server_tool_call`（queries）、`server_tool_result`（sources）——
+    DeepSeek 服务端搜索等由服务端执行不经本地执行器；引用卡片由 `llm_end`
+    的 `annotations` 与 `server_tool_result` 的 sources 双源合流生成，live 与
+    历史重放共用 `messages.js` 同一渲染函数
   - 交互：`ask`（schema v2：version/ask_id/prompt/options/suggest）、`user_message`、`queued`、`queue_error`
   - 轮次与生命周期：`done`、`cancelled`、`error`、`reload`、`reload_done`、`shutdown`
 

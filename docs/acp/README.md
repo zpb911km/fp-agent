@@ -60,6 +60,7 @@ v2 目前是 Draft，客户端请求 v2 时按协商规则回退到 v1（客户�
 | `session/load` 历史回放 | 响应**之前**用 `user_message_chunk`/`agent_message_chunk` 回放全量历史；会话不存在 → `-32602`；已 `session/new` 但未落盘的内存态空会话可正常 load（回放为空） |
 | `resource_link` | baseline MUST，转为「仅引用未附带内容」提示，不再静默丢弃 |
 | `ToolKind` | 只发 schema 枚举内取值（`bash→execute`、未知→`other`） |
+| 服务端工具显示 | core 的 `server_tool_call`/`server_tool_result` io 方法映射为 `tool_call(kind="search")` + `tool_call_update(sources)`，客户端原生渲染；服务端工具不走 `ON_TOOL_*` 钩子（io 方法直发路径），卡片由 Zed 等客户端画 |
 | `ToolCallContent` | 统一 `{"type":"content"/"diff"/"terminal"}` union 包装，`diff.path` 绝对化 |
 | `rawInput` | 传 object（原始参数），不再传格式化字符串；不填 `rawOutput`（工具结果是字符串） |
 | `toolCallId` | 按 fp-core 传入的真实 call id 配对，并行同名工具不错配 |

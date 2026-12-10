@@ -1361,9 +1361,7 @@ class ACPServer:
                 "sessionUpdate": "tool_call_update",
                 "toolCallId": tool_call_id,
                 "status": "completed",
-                "content": [
-                    {"type": "content", "content": {"type": "text", "text": "\n".join(lines)}}
-                ],
+                "content": [{"type": "content", "content": {"type": "text", "text": "\n".join(lines)}}],
             }
         self._send_notification("session/update", {"sessionId": sid, "update": update})
 
