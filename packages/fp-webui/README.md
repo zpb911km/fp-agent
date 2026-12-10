@@ -189,6 +189,10 @@ WebSocket `ws://host:port/ws/chat?token=<token>&seq=<int>&run_id=<str>`：
     DeepSeek 服务端搜索等由服务端执行不经本地执行器；引用卡片由 `llm_end`
     的 `annotations` 与 `server_tool_result` 的 sources 双源合流生成，live 与
     历史重放共用 `messages.js` 同一渲染函数
+  - **历史重放的数据前提**：`GET /api/sessions/{id}/messages` 的条目由
+    `main.py:_entries_from_raw` 的键白名单决定，`server_tool_calls` 与
+    `annotations` 必须在内（`to_serializable` 会落盘它们；读侧裁掉即
+    「磁盘上有、页面上没有」——表现为当场看得见、一刷新就丢）
   - 交互：`ask`（schema v2：version/ask_id/prompt/options/suggest）、`user_message`、`queued`、`queue_error`
   - 轮次与生命周期：`done`、`cancelled`、`error`、`reload`、`reload_done`、`shutdown`
 

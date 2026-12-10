@@ -1184,6 +1184,13 @@ def _entries_from_raw(raw: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], 
             # 思考模型跨轮产物：已随 to_serializable 落盘，此处透出供
             # 前端历史回看渲染折叠思考块（无则 None）
             "reasoning_content": msg.get("reasoning_content"),
+            # 服务端工具（DeepSeek 搜索等）产物：同样已随 to_serializable
+            # 落盘。历史回看必须一并透出，否则刷新后「搜索卡片 + 参考来源
+            # 面板」两个渲染分支都拿不到数据 —— 磁盘上有、页面上没有。
+            #   server_tool_calls → history.js 的 🔍 搜索行（queries/sources）
+            #   annotations       → buildCitationsEl/extractCitations 引用面板
+            "server_tool_calls": msg.get("server_tool_calls"),
+            "annotations": msg.get("annotations"),
         }
         if role != "system":
             non_system_idx += 1

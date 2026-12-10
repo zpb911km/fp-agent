@@ -189,6 +189,9 @@ fp-webui
 - `server_tool_result` → 行内 completed + 来源列表（`[N] title — url`，可点击）
 - 答案气泡底部**引用卡片**：`llm_end` 的 `annotations`（url_citation）与
   `server_tool_result` 的 sources 双源合流，live 与历史重放共用同一渲染
+- **刷新后的历史回看**：数据来自 `GET /api/sessions/{id}/messages`，条目需带
+  `server_tool_calls`（🔍 搜索行）与 `annotations`（引用卡片）两字段——
+  两者随会话落盘，读侧不透出就会表现成「当场看得见、一刷新就没了」
 - 服务端工具行与本地工具行同锁串行，视觉一致
 
 ### 3.4 侧边栏与历史会话
