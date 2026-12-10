@@ -5,7 +5,7 @@
    ═══════════════════════════════════════════════════════════ */
 // @ts-nocheck
 
-import { copyMsgContent, toggleToolRow, buildThinkBlock, renumberLiveMessages } from './messages.js';
+import { copyMsgContent, toggleToolRow, buildThinkBlock, renumberLiveMessages, extractCitations, buildCitationsEl } from './messages.js';
 // setLiveMsgIndex 住在 state.js（编号状态），**不**在 messages.js。写错模块名不会
 // 在运行时报错，而是在 ESM 链接期直接 SyntaxError → 整个模块图不加载、页面白屏
 // 卡死（2026 实测事故）。改动本行后务必跑 tests/test_js_imports.py。
@@ -106,6 +106,27 @@ export function renderHistoryMessages(sid, messages, opts) {
     }
   });
 
+  // 服务端工具（搜索）：assistant.server_tool_calls[].calls[] 携带
+  // queries（模型拆的查询词）与 sources（服务端回传来源）。历史快照里
+  // 「调用+结果」同在一个字段里（与实时流的两个事件不同），直接按消息收集。
+  var serverToolsByMsg = [];
+  messages.forEach(function(msg) {
+    if (msg.role !== 'assistant' || !msg.server_tool_calls) return;
+    var queries = [];
+    var sources = [];
+    (msg.server_tool_calls || []).forEach(function(st) {
+      var calls = (st && st.calls) || [];
+      calls.forEach(function(c) {
+        if (Array.isArray(c.queries)) queries = queries.concat(c.queries);
+        if (Array.isArray(c.sources)) sources = sources.concat(c.sources);
+      });
+    });
+    if (queries.length || sources.length) {
+      serverToolsByMsg.push({ queries: queries, sources: sources });
+    }
+  });
+
+  var srvToolIdx = -1;   // serverToolsByMsg 游标：仅 assistant 消息消耗
   messages.forEach(function(msg) {
     var group = document.createElement('div');
     group.className = 'msg-group';
@@ -298,6 +319,54 @@ export function renderHistoryMessages(sid, messages, opts) {
         contentEl.innerHTML = renderMarkdown(msg.content);
         allRendered.push(contentEl);
       }
+      // 服务端工具行（历史）：🔍 搜索 紧凑行，完成态 + 来源列表。
+      // 与实时流同构（tool-row.server-tool-row），但历史里调用与结果同字段，
+      // 一次建成 completed，不走单槽配对。
+      srvToolIdx++;
+      var srvTool = serverToolsByMsg[srvToolIdx];
+      if (srvTool && _histToolHost && frag.contains(_histToolHost)) {
+        var qtext = (srvTool.queries && srvTool.queries.length)
+          ? srvTool.queries.join(' · ') : '服务端搜索';
+        var srow = document.createElement('div');
+        srow.className = 'tool-row server-tool-row';
+        srow.dataset.toolState = 'completed';
+        srow.onclick = toggleToolRow;
+        var sbody = '<div class="tool-args-block">' +
+          '<div class="tool-args-label">查询:</div>' +
+          '<pre class="tool-args-json">' + escapeHtml(qtext) + '</pre>' +
+          '</div>';
+        if (srvTool.sources && srvTool.sources.length) {
+          sbody += '<div class="server-sources">' + srvTool.sources.map(function (s, i) {
+            var title = String(s.title || s.url || '').trim();
+            var url = String(s.url || '');
+            var snippet = String(s.snippet || '').trim().replace(/\s+/g, ' ');
+            var titleHtml = url
+              ? '<a class="server-source-title" href="' + url.replace(/&/g, '&amp;').replace(/"/g, '&quot;') + '" target="_blank" rel="noopener">' + escapeHtml(title || url) + '</a>'
+              : '<span class="server-source-title">' + escapeHtml(title) + '</span>';
+            return '<div class="server-source">' +
+              '<span class="server-source-idx">[' + (i + 1) + ']</span>' +
+              titleHtml +
+              (url ? '<span class="server-source-url">' + escapeHtml(url) + '</span>' : '') +
+              (snippet ? '<div class="server-source-snippet">' + escapeHtml(snippet.slice(0, 300)) + '</div>' : '') +
+            '</div>';
+          }).join('') + '</div>';
+        }
+        srow.innerHTML =
+          '<div class="tool-row-head">' +
+            '<span class="tool-row-icon">▸</span>' +
+            '<span class="tool-state-icon">✅</span>' +
+            '<strong class="tool-row-name">🔍 搜索</strong>' +
+            '<span class="tool-row-args-preview">' + escapeHtml(qtext) + '</span>' +
+            '<span class="tool-row-status" data-state="completed">完成</span>' +
+          '</div>' +
+          '<div class="tool-row-body">' + sbody + '</div>';
+        _histToolHost.querySelector('.msg-content') ?
+          _histToolHost.insertBefore(srow, _histToolHost.querySelector('.msg-content')) :
+          _histToolHost.appendChild(srow);
+      }
+      // 引用面板（annotations → url_citation）：live 与历史共用同一渲染函数
+      var citEl = buildCitationsEl(extractCitations(msg.annotations));
+      if (citEl && contentEl) contentEl.appendChild(citEl);
     }
 
     frag.appendChild(group);

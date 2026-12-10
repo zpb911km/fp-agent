@@ -86,7 +86,7 @@ def test_02_ui_schema_contract(server):
         data = json.load(resp)
     assert "version" in data, "契约缺 version"
     assert "events" in data, "契约缺 events"
-    assert len(data["events"]) == 32, f"WS 事件应为 32 个，实际 {len(data['events'])}"
+    assert len(data["events"]) == 34, f"WS 事件应为 34 个，实际 {len(data['events'])}"
 
 
 # ── 3. 事件分发不吞卡（回归守卫）────────────────────────
@@ -390,6 +390,56 @@ def test_12b_raw_json_click_decoupled_from_row(page, errlog):
     expect(row).to_have_class(re.compile(r"\bcollapsed\b"))
 
     assert not errlog["pageerror"], f"点击原始 JSON 出现 JS 报错: {errlog['pageerror']}"
+
+
+# ── 12c. 服务端工具（搜索）卡片：call/result 配对 + 引用面板 ──
+def test_12c_server_tool_card_and_citations(page, errlog):
+    """服务端搜索（DeepSeek 服务端工具）显示链路：
+    ① server_tool_call → 🔍 搜索 紧凑行（查询词可见）
+    ② server_tool_result → completed + 来源列表（title 可点）
+    ③ llm_end 带 annotations → 答案卡片底部参考来源面板
+    core 直发事件（不经本地执行器），前端 tools.js 单槽配对。
+    """
+    # ① 调用事件 → 搜索行
+    _dispatch(page, {"type": "server_tool_call", "queries": ["FP agent 框架", "server tools"]})
+    row = page.locator(".server-tool-row")
+    expect(row).to_be_visible()
+    expect(row.locator(".tool-row-name")).to_contain_text("🔍 搜索")
+    expect(row.locator(".tool-row-args-preview")).to_contain_text("FP agent 框架")
+    expect(row.locator(".tool-state-icon")).to_have_text("⏳")
+
+    # ② 结果事件 → 完成态 + 来源列表
+    _dispatch(page, {"type": "server_tool_result", "sources": [
+        {"title": "DeepSeek Docs", "url": "https://api-docs.deepseek.com",
+         "snippet": "Server-side tools documentation"},
+    ]})
+    expect(row).to_have_class(re.compile(r"\bcollapsed\b"))
+    expect(row.locator(".tool-state-icon")).to_have_text("✅")
+    expect(row.locator(".server-source-title")).to_have_text("DeepSeek Docs")
+    expect(row.locator(".server-source-title")).to_have_attribute("href", "https://api-docs.deepseek.com")
+
+    # ③ llm_end 带 annotations → 参考来源面板（幂等：重复不堆叠）
+    _dispatch(page, {"type": "chunk", "content": "根据文档 "})
+    _dispatch(page, {"type": "llm_end", "content": "根据文档，服务端工具由模型自主触发。",
+                     "annotations": [
+                         {"type": "url_citation",
+                          "url_citation": {"url": "https://api-docs.deepseek.com",
+                                           "title": "DeepSeek Docs",
+                                           "start_index": 3, "end_index": 8}},
+                     ]})
+    panel = page.locator(".citations-panel")
+    expect(panel).to_be_visible()
+    expect(panel.locator(".citation-title")).to_have_text("DeepSeek Docs")
+    _dispatch(page, {"type": "llm_end", "content": "根据文档，服务端工具由模型自主触发。",
+                     "annotations": [
+                         {"type": "url_citation",
+                          "url_citation": {"url": "https://api-docs.deepseek.com",
+                                           "title": "DeepSeek Docs",
+                                           "start_index": 3, "end_index": 8}},
+                     ]})
+    expect(page.locator(".citations-panel")).to_have_count(1), "重复 llm_end 堆叠了第二块引用面板"
+
+    assert not errlog["pageerror"], f"服务端工具卡片出现 JS 报错: {errlog['pageerror']}"
 
 
 # ── 12. #228 单连接不变式：CLOSING 窗口不得开第二条、不得谎报「已断开」 ──

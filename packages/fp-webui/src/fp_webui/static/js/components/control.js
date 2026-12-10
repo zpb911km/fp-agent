@@ -10,7 +10,7 @@ import { setSb, updateStatusBar } from './statusbar.js';
 import { clearQueuedFlags, resetQueue } from './messages.js';
 import { removeThinking } from './thinking.js';
 import { detachStreamDom } from './stream.js';
-import { resetToolCards } from './tools.js';
+import { resetToolCards, resetServerToolCards } from './tools.js';
 import { handlers } from '../core/handlers.js';
 import { store } from '../core/store.js';
 
@@ -87,6 +87,7 @@ export function clearUI() {
   setLastGroupEl(null);
   setLiveMsgIndex(0);  // 重置索引计数器，后续由 fetchSessionHistory 重新设置
   resetToolCards();  // 清空工具卡片映射表
+  resetServerToolCards();  // 服务端工具卡映射（独立表，避免与本地 id 混淆）
   setToolContainerEl(null);  // 工具行宿主随卡片一起作废
   resetQueue();  // 排队对账表随气泡一起作废（重拉/回溯后从新渲染）
   removeThinking();

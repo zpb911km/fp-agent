@@ -219,3 +219,101 @@ export function addToolResult(name, result, isError, tool_call_id) {
 
 /* ── 工具卡映射重置（clearUI 调用；映射表模块私有） ── */
 export function resetToolCards() { toolCardMap = {}; }
+
+
+/* ═══════════════════════════════════════════════════════════
+   服务端工具（DeepSeek 服务端搜索等）—— 独立卡片链
+   与本地工具行的区别：服务端已执行，core 只透传 queries/sources，
+   不经本地执行器与 ON_TOOL_* 生命周期。复用 tool-row 视觉样式，
+   但映射表独立（key = srvtoolu_xxx），避免与本地 tool_call_id 混淆。
+   ═══════════════════════════════════════════════════════════ */
+
+var serverToolCardMap = {};
+// call → result 配对（服务端工具按序执行，单槽即准确）
+var _lastServerToolId = null;
+
+function _attrEscape(s) {
+  // escapeHtml 不转义引号 → 属性上下文需补一层（防 href 注入）
+  return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function _newServerToolId() {
+  return 'srvtoolu_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
+}
+
+/** 服务端工具调用 → 「🔍 搜索」紧凑行（复用 tool-row 样式） */
+export function addServerToolCall(queries) {
+  removeThinking();
+  var id = _newServerToolId();
+  _lastServerToolId = id;
+  var container = ensureToolContainer();
+  var qtext = (queries && queries.length) ? queries.join(' · ') : '服务端搜索';
+  var row = document.createElement('div');
+  row.className = 'tool-row server-tool-row';
+  row.dataset.toolState = 'running';
+  row.dataset.serverToolId = id;
+  row.onclick = toggleToolRow;
+  row.innerHTML =
+    '<div class="tool-row-head">' +
+      '<span class="tool-row-icon">▸</span>' +
+      '<span class="tool-state-icon">⏳</span>' +
+      '<strong class="tool-row-name">🔍 搜索</strong>' +
+      '<span class="tool-row-args-preview">' + escapeHtml(qtext) + '</span>' +
+      '<span class="tool-row-status" data-state="running">服务端执行中…</span>' +
+    '</div>' +
+    '<div class="tool-row-body">' +
+      '<div class="tool-args-block">' +
+        '<div class="tool-args-label">查询:</div>' +
+        '<pre class="tool-args-json">' + escapeHtml(qtext) + '</pre>' +
+      '</div>' +
+    '</div>';
+  container.appendChild(row);
+  serverToolCardMap[id] = row;
+  scrollToBottom();
+}
+
+/** 服务端工具结果 → 完成态 + 来源列表（title 可点 → url） */
+export function addServerToolResult(sources) {
+  var id = _lastServerToolId;
+  var row = id && serverToolCardMap[id];
+  if (!row || !document.body.contains(row)) return;
+  row.dataset.toolState = 'completed';
+  var stateIcon = row.querySelector('.tool-state-icon');
+  if (stateIcon) stateIcon.textContent = '✅';
+  var statusEl = row.querySelector('.tool-row-status');
+  if (statusEl) {
+    statusEl.textContent = '完成';
+    statusEl.dataset.state = 'completed';
+  }
+  var bodyEl = row.querySelector('.tool-row-body');
+  if (bodyEl && sources && sources.length) {
+    var listHtml = sources.map(function (s, i) {
+      var title = String(s.title || s.url || '').trim();
+      var url = String(s.url || '');
+      var snippet = String(s.snippet || '').trim().replace(/\s+/g, ' ');
+      var titleHtml = url
+        ? '<a class="server-source-title" href="' + _attrEscape(url) + '" target="_blank" rel="noopener">' + escapeHtml(title || url) + '</a>'
+        : '<span class="server-source-title">' + escapeHtml(title) + '</span>';
+      return '<div class="server-source">' +
+        '<span class="server-source-idx">[' + (i + 1) + ']</span>' +
+        titleHtml +
+        (url ? '<span class="server-source-url">' + escapeHtml(url) + '</span>' : '') +
+        (snippet ? '<div class="server-source-snippet">' + escapeHtml(snippet.slice(0, 300)) + '</div>' : '') +
+      '</div>';
+    }).join('');
+    var old = bodyEl.querySelector('.server-sources');
+    if (old) old.remove();  // 幂等：重复事件不堆叠
+    var block = document.createElement('div');
+    block.className = 'tool-result-block server-sources-block';
+    block.innerHTML = '<div class="tool-result-label">🌐 来源:</div>' + listHtml;
+    bodyEl.appendChild(block);
+  }
+  row.classList.add('collapsed');  // 完成即折叠（与本地工具行同构）
+  scrollToBottom();
+}
+
+/* ── 服务端工具卡映射重置（clearUI 调用） ── */
+export function resetServerToolCards() {
+  serverToolCardMap = {};
+  _lastServerToolId = null;
+}

@@ -401,6 +401,7 @@ class ACPIO(IOChannel):
         send_chunk: Callable[[str], None] | None = None,
         elicit: Callable[[str, list[str], str], Awaitable[dict[str, Any]]] | None = None,
         send_thought: Callable[[str, str], None] | None = None,
+        send_server_tool: Callable[[str, dict[str, Any]], None] | None = None,
     ):
         """
         Args:
@@ -413,11 +414,19 @@ class ACPIO(IOChannel):
                     ask_deferred 置 False；缺省或请求失败则回退 deferred 文本推送。
             send_thought: 可选：思考 token 的推送回调，接收 (text, message_id)，
                           推 agent_thought_chunk。缺省时思考流被丢弃（旧行为）。
+            send_server_tool: 可选：服务端工具（DeepSeek 服务端搜索等）通知回调，
+                          接收 (kind, payload)，kind ∈ {"call", "result"}；
+                          由 ACPServer 发 tool_call / tool_call_update。
+                          缺省时服务端工具展示退化为 info 文本。
         """
         self._buffer: list[str] = []
         self._send_chunk: Callable[[str], None] | None = send_chunk
         self._elicit = elicit
         self._char_count = 0
+        # ── 服务端工具通知（ACP 原生 tool_call 卡片）──
+        self._send_server_tool = send_server_tool
+        # call → result 配对 id（服务端工具按序执行，单槽即准确）
+        self._server_tool_id: str | None = None
         # ── 思考流（独立缓冲 + 独立 messageId）──
         # 为什么不共用 _buffer：思考与正文是两种 chunk（agent_thought_chunk vs
         # agent_message_chunk），混在一个缓冲里会把推理内容当正文推出去。
@@ -567,6 +576,29 @@ class ACPIO(IOChannel):
 
     def item(self, text: str):
         self._accumulate(text)
+
+    # ── 服务端工具展示（ACP 原生 tool_call 卡片） ──────────────
+    #
+    # 服务端工具（DeepSeek 服务端搜索等）由服务端执行，core 只透传
+    # queries/sources；不走 ON_TOOL_* 生命周期（避免插件误拦截服务端调用），
+    # 故实现挂在 io 方法直发路径上而非钩子。
+
+    def server_tool_call(self, queries: list[str]):
+        """服务端工具调用 → tool_call 通知（kind=search，IDE 原生渲染卡片）"""
+        if not self._send_server_tool:
+            self.info(f"🔍 搜索: {' · '.join(queries)}" if queries else "🔍 服务端工具")
+            return
+        self._server_tool_id = f"srvtoolu_{uuid.uuid4().hex[:12]}"
+        self._send_server_tool("call", {"id": self._server_tool_id, "queries": list(queries)})
+
+    def server_tool_result(self, sources: list[dict[str, Any]]):
+        """服务端工具结果 → tool_call_update（status=completed + 来源列表）"""
+        if not self._send_server_tool:
+            return
+        # 缺 call 阶段（重放/异常）时现造 id，保证通知不悬空
+        if self._server_tool_id is None:
+            self._server_tool_id = f"srvtoolu_{uuid.uuid4().hex[:12]}"
+        self._send_server_tool("result", {"id": self._server_tool_id, "sources": list(sources)})
 
 
 class ACPServer:
@@ -1288,6 +1320,51 @@ class ACPServer:
             if os.path.isfile(wp):
                 update["locations"] = [{"path": wp}]
 
+        self._send_notification("session/update", {"sessionId": sid, "update": update})
+
+    def _send_server_tool_update(self, sid: str | None, kind: str, payload: dict[str, Any]) -> None:
+        """服务端工具通知（ACP 原生 tool_call 卡片）。
+
+        与本地工具（_on_tool_call/_on_tool_result，走 ON_TOOL_* 钩子）不同，
+        服务端工具由服务端执行、core 只透传 queries/sources，故由 ACPIO 的
+        io 方法直发到本通道。kind="call" → tool_call（kind=search），
+        kind="result" → tool_call_update（completed + 来源列表）。
+        会话未就绪（sid=None）时静默丢弃——与钩子处理器同语义。
+        """
+        if sid is None:
+            return
+        tool_call_id = str(payload.get("id") or f"srvtoolu_{uuid.uuid4().hex[:12]}")
+        if kind == "call":
+            queries = cast("list[str]", payload.get("queries") or [])
+            title = f"🔍 搜索: {' · '.join(queries)}" if queries else "🔍 服务端搜索"
+            update: dict[str, Any] = {
+                "sessionUpdate": "tool_call",
+                "toolCallId": tool_call_id,
+                "title": title,
+                "kind": "search",
+                "status": "in_progress",
+                "rawInput": {"queries": queries},
+                "content": [{"type": "content", "content": {"type": "text", "text": title}}],
+            }
+        else:
+            sources = cast("list[dict[str, Any]]", payload.get("sources") or [])
+            lines = ["🌐 来源:"]
+            for i, s in enumerate(sources, 1):
+                title = str(s.get("title") or s.get("url") or "").strip()
+                url = str(s.get("url") or "")
+                snippet = str(s.get("snippet") or "").strip().replace("\n", " ")
+                line = f"  [{i}] {title}" + (f" — {url}" if url else "")
+                if snippet:
+                    line += f"\n      {snippet[:300]}"
+                lines.append(line)
+            update = {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": tool_call_id,
+                "status": "completed",
+                "content": [
+                    {"type": "content", "content": {"type": "text", "text": "\n".join(lines)}}
+                ],
+            }
         self._send_notification("session/update", {"sessionId": sid, "update": update})
 
     def _tool_call_id(self, tool_name: str, tool_call_id: str = "") -> str:
@@ -2678,13 +2755,21 @@ class ACPServer:
         def send_thought(text: str, thought_id: str) -> None:
             self._send_thought_notification(text, session_id=sid, message_id=thought_id)
 
+        def send_server_tool(kind: str, payload: dict[str, Any]) -> None:
+            self._send_server_tool_update(sid, kind, payload)
+
         if not self._client_elicitation.get("form"):
-            return ACPIO(send_chunk=send, send_thought=send_thought)
+            return ACPIO(send_chunk=send, send_thought=send_thought, send_server_tool=send_server_tool)
 
         async def _elicit(prompt: str, options: list[str], suggest: str) -> dict[str, Any]:
             return await self._elicit_form(sid, prompt, options, suggest)
 
-        return ACPIO(send_chunk=send, elicit=_elicit, send_thought=send_thought)
+        return ACPIO(
+            send_chunk=send,
+            elicit=_elicit,
+            send_thought=send_thought,
+            send_server_tool=send_server_tool,
+        )
 
     async def _shutdown_agent(self) -> None:
         """安全关闭实例（DISCARD：不留痕，删除当前会话）"""

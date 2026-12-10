@@ -22,6 +22,10 @@ class _StreamerToolProto(Protocol):
 
     async def tool(self, name: str, args: dict[str, Any]) -> None: ...
 
+    async def server_tool(self, queries: list[str]) -> None: ...
+
+    async def server_tool_result(self, sources: list[dict[str, Any]]) -> None: ...
+
 
 class CLIIO(IOChannel):
     """CLI 通道 — 直接使用 input() 和 display 模块。"""
@@ -106,6 +110,16 @@ class CLIIO(IOChannel):
         if self._streamer is None:
             self._streamer = LLMStreamer(silent=_display_mod._FP_SILENT)  # type: ignore[reportPrivateUsage]
         self._spawn_disp(self._streamer.tool_result_line(result))
+
+    def server_tool_call(self, queries: list[str]):
+        if self._streamer is None:
+            self._streamer = LLMStreamer(silent=_display_mod._FP_SILENT)  # type: ignore[reportPrivateUsage]
+        self._spawn_disp(cast(_StreamerToolProto, self._streamer).server_tool(queries))
+
+    def server_tool_result(self, sources: list[dict[str, Any]]):
+        if self._streamer is None:
+            self._streamer = LLMStreamer(silent=_display_mod._FP_SILENT)  # type: ignore[reportPrivateUsage]
+        self._spawn_disp(cast(_StreamerToolProto, self._streamer).server_tool_result(sources))
 
     # ── 交互式输入 ───────────────────────────────────
 

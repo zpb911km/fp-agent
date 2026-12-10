@@ -79,6 +79,7 @@ DEFAULT_SYMBOLS: dict[str, str] = {
     # REPL 专属位（display.py / main.py 的提示行与仪式感输出）
     "paused": "⏸",
     "tool_result": "📋",
+    "server_tool": "🔍",
     "session_end": "📂",
     "headless": "🖥",
 }
@@ -102,6 +103,7 @@ ASCII_SYMBOLS: dict[str, str] = {
     "stop": "[x]",
     "paused": "[||]",
     "tool_result": "[R]",
+    "server_tool": "[S]",
     "session_end": "[E]",
     "headless": "[H]",
 }
@@ -206,6 +208,7 @@ SYMBOL_FIELDS = (
     Field("stop", "中断", "glyph"),
     Field("paused", "暂停", "glyph"),
     Field("tool_result", "工具结果", "glyph"),
+    Field("server_tool", "服务端工具", "glyph"),
     Field("session_end", "会话结束", "glyph"),
     Field("headless", "无头驻留", "glyph"),
 )

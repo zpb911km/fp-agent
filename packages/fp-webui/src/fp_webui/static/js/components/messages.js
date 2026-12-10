@@ -284,6 +284,62 @@ export function addAssistantMessage(content, ephemeral) {
   return contentEl;
 }
 
+/* ═══════════════════════════════════════════════════════════
+   参考来源面板（服务端搜索 citations）—— live 与历史共用
+   数据源：assistant 消息的 annotations（url_citation 带字符区间）。
+   一期只做底部面板（marked 渲染后 DOM 与原文偏移不对应，行内高亮二期）。
+   ═══════════════════════════════════════════════════════════ */
+
+function _attrEscape(s) {
+  // escapeHtml 不转义引号 → href 属性上下文需补一层（防注入）
+  return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+/** annotations（url_citation）→ [{title, url, snippet}]；按 url 去重保序 */
+export function extractCitations(annotations) {
+  var out = [];
+  var seen = {};
+  (annotations || []).forEach(function (a) {
+    var cite = a && a.url_citation;
+    if (!cite || !cite.url) return;
+    if (seen[cite.url]) return;
+    seen[cite.url] = true;
+    out.push({
+      title: String(cite.title || cite.url).trim(),
+      url: String(cite.url),
+      snippet: ''
+    });
+  });
+  return out;
+}
+
+/** 构建参考来源面板元素（空列表返回 null，调用方据此跳过） */
+export function buildCitationsEl(citations) {
+  if (!citations || !citations.length) return null;
+  var el = document.createElement('div');
+  el.className = 'citations-panel';
+  var listHtml = citations.map(function (c, i) {
+    return '<div class="citation-item">' +
+      '<span class="citation-idx">[' + (i + 1) + ']</span>' +
+      (c.url
+        ? '<a class="citation-title" href="' + _attrEscape(c.url) + '" target="_blank" rel="noopener">' + escapeHtml(c.title) + '</a>'
+        : '<span class="citation-title">' + escapeHtml(c.title) + '</span>') +
+      (c.url ? '<span class="citation-url">' + escapeHtml(c.url) + '</span>' : '') +
+      (c.snippet ? '<div class="citation-snippet">' + escapeHtml(c.snippet) + '</div>' : '') +
+    '</div>';
+  }).join('');
+  el.innerHTML = '<div class="citations-label">📎 参考来源</div>' + listHtml;
+  return el;
+}
+
+/** 把参考来源面板追加到消息卡片（幂等：已有面板不重复追加） */
+export function appendCitations(contentEl, citations) {
+  if (!contentEl || !citations || !citations.length) return;
+  if (contentEl.querySelector('.citations-panel')) return;
+  var panel = buildCitationsEl(citations);
+  if (panel) contentEl.appendChild(panel);
+}
+
 function toggleThinkMsg(event) {
   if (event.target.closest('.backtrack-btn') || event.target.closest('.msg-avatar')) return;
   event.currentTarget.classList.toggle('collapsed');

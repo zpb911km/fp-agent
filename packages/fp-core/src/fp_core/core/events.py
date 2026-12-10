@@ -48,6 +48,10 @@ EVENT_TYPES: frozenset[str] = frozenset({
     "chunk",
     "thinking_content",
     "stream_end",
+    # 服务端工具（DeepSeek 服务端搜索等）：服务端已执行，core 只透传
+    # queries/sources，展示层自行渲染卡片（不走 tool_call/tool_result 语义）
+    "server_tool_call",
+    "server_tool_result",
     "ask",
 })
 
@@ -216,11 +220,21 @@ class EventBridge(Plugin):
         await self._emit("llm_start")
 
     async def _on_after_llm(self, ctx: HookContext, **kwargs: Any) -> None:
+        # annotations（服务端搜索的 url_citation 引用标记）随 response 透传，
+        # 供前端在答案卡片底部渲染参考来源面板；无 annotations 的 provider
+        # 该字段为空列表，前端据此跳过渲染。
+        response = kwargs.get("response")
+        annotations: list[Any] = []
+        if isinstance(response, dict):
+            raw_annotations = response.get("annotations")
+            if isinstance(raw_annotations, list):
+                annotations = list(raw_annotations)
         await self._emit(
             "llm_end",
             content=kwargs.get("content", ""),
             has_tool_calls=kwargs.get("has_tool_calls", False),
             tool_names=kwargs.get("tool_names", []),
+            annotations=annotations,
         )
 
     async def _on_tool_select(self, ctx: HookContext, **kwargs: Any) -> None:

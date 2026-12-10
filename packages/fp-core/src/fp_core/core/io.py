@@ -116,6 +116,14 @@ class IOChannel:
     def tool_result(self, result: str):
         """显示工具执行结果"""
 
+    # ── 服务端工具展示（服务端已执行，仅透传展示） ─────────────
+
+    def server_tool_call(self, queries: list[str]):
+        """显示服务端工具调用（如服务端搜索的查询词列表）"""
+
+    def server_tool_result(self, sources: list[dict[str, Any]]):
+        """显示服务端工具结果（来源列表：title/url/snippet）"""
+
     # ── 交互式输入 ───────────────────────────────────
 
     # ask 语义标记（子类覆盖）：
@@ -411,6 +419,12 @@ class WebSocketIO(IOChannel):
 
     def tool_result(self, result: str):
         self._pub("tool_result", result=result)
+
+    def server_tool_call(self, queries: list[str]):
+        self._pub("server_tool_call", queries=list(queries))
+
+    def server_tool_result(self, sources: list[dict[str, Any]]):
+        self._pub("server_tool_result", sources=list(sources))
 
     async def ask(
         self,

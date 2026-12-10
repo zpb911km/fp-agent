@@ -1413,9 +1413,21 @@ class Agent:
             server_calls = cast("list[dict[str, Any]]", assistant_msg.get("server_tool_calls") or [])
             if server_calls:
                 for sc in server_calls:
+                    # 展示事件：先查询（server_tool_call）后来源（server_tool_result），
+                    # 与本地工具 tool_call→tool_result 的可见顺序对齐；服务端工具
+                    # 不走 ON_TOOL_* 生命周期（避免插件误拦截服务端调用）。
+                    _queries: list[str] = []
+                    _sources: list[dict[str, Any]] = []
+                    for c in cast("list[dict[str, Any]]", sc.get("calls") or []):
+                        _action = cast("dict[str, Any]", c.get("action") or {})
+                        _queries.extend(cast("list[str]", _action.get("queries") or []))
+                        _sources.extend(cast("list[dict[str, Any]]", c.get("sources") or []))
+                    if _queries:
+                        self.io.server_tool_call(_queries)
+                    if _sources:
+                        self.io.server_tool_result(_sources)
                     sc_id, text = self._format_server_tool_result(sc)
                     await self._append_tool_message(sc_id, text)
-                self.io.info(f"🔍 服务端工具已执行: {len(server_calls)} 项（无需本地执行）")
 
             if tool_calls:
                 sel_tool_names = [tc["function"]["name"] for tc in tool_calls]

@@ -116,11 +116,13 @@ EVENTS: list[dict[str, Any]] = [
         "direction": S2C,
         "channel": CH_STREAM,
         "status": "active",
-        "desc": "LLM 调用结束。",
+        "desc": "LLM 调用结束。annotations = 服务端搜索的 url_citation 引用"
+        "（前端在答案卡片底部渲染参考来源面板；无则为空列表）。",
         "fields": [
             _f("content", "str", "本轮文本"),
             _f("has_tool_calls", "bool", "是否带工具调用"),
             _f("tool_names", "list[str]", "工具名列表（前端未读，保留）", False),
+            _f("annotations", "list[object]", "url_citation 引用标记（服务端搜索）", False),
         ],
         "emitter": "events.py:218",
     },
@@ -227,6 +229,30 @@ EVENTS: list[dict[str, Any]] = [
             _f("tool_call_id", "str|None", "调用标识（直发版缺失）", False),
         ],
         "emitter": "events.py:237 / io.py:293",
+    },
+    {
+        "type": "server_tool_call",
+        "direction": S2C,
+        "channel": CH_TOOL,
+        "status": "active",
+        "desc": "服务端工具调用开始（DeepSeek 服务端搜索等）：服务端已执行，"
+        "core 只透传查询词。与 tool_call 的区别：不经本地执行器与 ON_TOOL_* "
+        "生命周期，前端按服务端工具卡片渲染（复用 toolCardMap 模式）。",
+        "fields": [
+            _f("queries", "list[str]", "服务端执行的查询词列表"),
+        ],
+        "emitter": "io.py:WSIO.server_tool_call",
+    },
+    {
+        "type": "server_tool_result",
+        "direction": S2C,
+        "channel": CH_TOOL,
+        "status": "active",
+        "desc": "服务端工具结果：来源列表（title/url/snippet），随响应内嵌返回。",
+        "fields": [
+            _f("sources", "list[object]", "来源列表（title/url/snippet）"),
+        ],
+        "emitter": "io.py:WSIO.server_tool_result",
     },
     # ── 交互 ──────────────────────────────────────────────
     {

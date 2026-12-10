@@ -427,6 +427,40 @@ class LLMStreamer:
             text = truncate(f"  {tui_glyph('tool_result')}  {result.strip()}", "llm_tool")
             self._safe_print(apply_style(text, "llm_tool"))
 
+    async def server_tool(self, queries: list[str]) -> None:
+        """服务端工具调用行：🔍 搜索: q1 · q2（与本地工具行同锁串行）。
+
+        服务端工具（DeepSeek 服务端搜索等）由服务端执行，core 只透传
+        queries；展示形态对齐本地工具行，保持终端视觉一致。
+        """
+        if self.silent:
+            return
+        async with LLMStreamer._get_tool_lock():
+            if self._live is not None:
+                self._clear_live()
+                self._exit_live()
+            self._thinking = False
+            text = f"{tui_glyph('server_tool')} 搜索: {' · '.join(queries)}" if queries else f"{tui_glyph('server_tool')} 服务端工具"
+            self._safe_print(apply_style(text, "llm_tool"))
+
+    async def server_tool_result(self, sources: list[dict[str, Any]]) -> None:
+        """服务端工具结果行：来源列表（与工具行同锁串行）。
+
+        每条来源独占一行：[N] title — url（snippet 灰字续行），截断规则
+        与 llm_tool 配置一致。
+        """
+        if self.silent:
+            return
+        async with LLMStreamer._get_tool_lock():
+            for i, s in enumerate(sources, 1):
+                title = str(s.get("title") or s.get("url") or "").strip()
+                url = str(s.get("url") or "")
+                snippet = str(s.get("snippet") or "").strip().replace("\n", " ")
+                line = f"  [{i}] {title}" + (f" — {url}" if url else "")
+                if snippet:
+                    line += f"\n      {snippet[:200]}"
+                self._safe_print(apply_style(truncate(line, "llm_tool"), "llm_tool"))
+
     def end(self, interrupted: bool = False):
         """结束流式输出
 

@@ -3,7 +3,7 @@
    ═══════════════════════════════════════════════════════════ */
 // @ts-nocheck
 
-import { ws, statusEl, sessionLabel, modelBadge, inputEl, sessionId, messagesEl, clearUI, addSystemMessage, setProcessing, startStreamRound, showThinking, streamThinkToken, streamContentChunk, removeThinking, finalizeStreamRound, finalizeStreamRoundForDone, addAssistantMessage, ensureToolContainer, addToolCall, addToolResult, addQueuedMessage, consumeQueuedBubble, addUserMessage, setLastGroupEl, setPendingBacktrack, setPendingHistoryRefresh, endStreamTurn, setLiveMsgIndex, setSessionId, updateStatusBar, setSb, getOrCreateMsgGroup, scrollToBottom, showError } from '../ui.js';
+import { ws, statusEl, sessionLabel, modelBadge, inputEl, sessionId, messagesEl, clearUI, addSystemMessage, setProcessing, startStreamRound, showThinking, streamThinkToken, streamContentChunk, removeThinking, finalizeStreamRound, finalizeStreamRoundForDone, addAssistantMessage, ensureToolContainer, addToolCall, addToolResult, addServerToolCall, addServerToolResult, appendCitations, extractCitations, addQueuedMessage, consumeQueuedBubble, addUserMessage, setLastGroupEl, setPendingBacktrack, setPendingHistoryRefresh, endStreamTurn, setLiveMsgIndex, setSessionId, updateStatusBar, setSb, getOrCreateMsgGroup, scrollToBottom, showError } from '../ui.js';
 import { on, dispatch } from '../core/events.js';
 import { store } from '../core/store.js';
 import { showAskCard, clearAskCard } from './ask.js';
@@ -175,6 +175,20 @@ on('stream_end', function (data) {
   // 无操作：llm_end 走 finalizeStreamRound 终渲染（后端发 stream_end 前已冲刷缓冲）
 });
 
+/* 服务端工具（搜索）：core 直发事件（不经本地执行器与 ON_TOOL_* 生命周期），
+   tools.js 内部单槽配对 call→result（服务端工具按序执行） */
+on('server_tool_call', function (data) {
+  if (!data || !Array.isArray(data.queries)) return;
+  addServerToolCall(data.queries);
+  console.log('[wire] server_tool_call', data);
+});
+
+on('server_tool_result', function (data) {
+  if (!data || !Array.isArray(data.sources)) return;
+  addServerToolResult(data.sources);
+  console.log('[wire] server_tool_result', data);
+});
+
 on('llm_end', function (data) {
 
   removeThinking();
@@ -197,6 +211,13 @@ on('llm_end', function (data) {
     // 无正文（纯思考后无内容/异常）：finalizeStreamRound 兜底折叠思考栏（全文可展开）
     finalizeStreamRound();
     _finalContentAlreadyShown = false;
+  }
+  // 参考来源面板（服务端搜索 annotations → url_citation）：挂本轮助手卡片
+  // 正文底部。流式卡片与 addAssistantMessage 卡片同构，取最后一张即可。
+  if (data.annotations && data.annotations.length) {
+    var citCards = messagesEl.querySelectorAll('.msg.assistant-msg .msg-content');
+    var citTarget = citCards.length ? citCards[citCards.length - 1] : null;
+    appendCitations(citTarget, extractCitations(data.annotations));
   }
 });
 
