@@ -198,7 +198,9 @@ class TestChatStream:
 
         # done 携带完整消息
         done = events[-1]
-        assert done.data == {"role": "assistant", "content": "你好"}
+        # _diag 是进程内诊断面（agent 侧取出后剥离，不落盘/不出网）：
+        # 断言业务字段时排除它，避免诊断字段增减把契约测试拖红。
+        assert {k: v for k, v in done.data.items() if k != "_diag"} == {"role": "assistant", "content": "你好"}
 
         # usage 事件：恰好一次，不重复
         usage_events = [e for e in events if e.type == "usage"]
@@ -231,8 +233,12 @@ class TestChatStream:
 
         assert [e.type for e in events] == ["reasoning", "content", "done"]
         assert [e.text for e in events[:-1]] == ["想", "答"]
-        # 累积结果不受空帧影响
-        assert events[-1].data == {"role": "assistant", "content": "答", "reasoning_content": "想"}
+        # 累积结果不受空帧影响（_diag 为进程内诊断面，单独排除）
+        assert {k: v for k, v in events[-1].data.items() if k != "_diag"} == {
+            "role": "assistant",
+            "content": "答",
+            "reasoning_content": "想",
+        }
 
     @pytest.mark.asyncio
     async def test_stream_reasoning_events(self):

@@ -25,6 +25,27 @@ def _make_clean_agent():
     return agent
 
 
+def _mock_llm(agent, responses):
+    """按序返回 responses，并同步 ``_last_llm_diag``。
+
+    responses 每项 = (msg, finish_reason)。finish_reason 必须显式给：主循环的
+    服务端工具回环判据读的就是它（真实路径由 ``_invoke_llm`` 写入，mock 绕过
+    了那一步，不补就会落到「字段缺失 → 保守回环」的兜底分支）。
+    返回的 list 记录调用次数，供断言。
+    """
+    seq = list(responses)
+    calls: list[int] = []
+
+    async def _invoke(context, silent=False):
+        calls.append(1)
+        msg, finish_reason = seq[min(len(calls) - 1, len(seq) - 1)]
+        agent._last_llm_diag = {"finish_reason": finish_reason}
+        return (msg, None)
+
+    agent._invoke_llm = _invoke
+    return calls
+
+
 SERVER_STC = [
     {
         "index": 0,
@@ -77,38 +98,97 @@ class TestServerToolConsumption:
         agent.io.server_tool_call = lambda q: shown.append(("call", list(q)))
         agent.io.server_tool_result = lambda s: shown.append(("result", list(s)))
 
-        calls = {"n": 0}
-
-        async def _mock_invoke(context, silent=False):
-            calls["n"] += 1
-            if calls["n"] == 1:
-                return (
+        annot = [{"type": "url_citation", "url_citation": {"url": "https://example.com/a"}}]
+        calls = _mock_llm(
+            agent,
+            [
+                # ① 搜索轮：只有一句前言，finish=tool_calls → 模型自述没说完
+                (
                     {
                         "role": "assistant",
-                        "content": "基于搜索的最终回答",
+                        "content": "我搜一下：",
                         "server_tool_calls": SERVER_STC,
-                        "annotations": [{"type": "url_citation", "url_citation": {"url": "https://example.com/a"}}],
+                        "annotations": annot,
                     },
-                    None,
-                )
-            return ({"role": "assistant", "content": "重复回答不应出现"}, None)
-
-        agent._invoke_llm = _mock_invoke
+                    "tool_calls",
+                ),
+                # ② 作答轮：基于已得 sources 给出终答
+                ({"role": "assistant", "content": "基于搜索的最终回答"}, "stop"),
+            ],
+        )
 
         response = await agent.process("触发服务端搜索")
+        # 判据不看正文：正文非空（"我搜一下："）也必须回环，否则这句前言会被
+        # 当成终答、搜索结果是死的 —— 这正是「纯服务端轮不继续」的原始故障。
+        assert len(calls) == 2
         assert response.content == "基于搜索的最终回答"
         # 本地执行器零触发
         assert tool_calls_seen == []
         # 关键不变式：服务端工具**不**合成 role=tool 消息（无对应 tool_calls → 孤儿消息）
         tool_msgs = [m for m in agent._conv.messages if m.get("role") == "tool"]
         assert tool_msgs == []
+        # 且不注入假 user 消息：会话历史里不得出现用户没说过的话
+        user_msgs = [m.get("content") for m in agent._conv.messages if m.get("role") == "user"]
+        assert user_msgs == ["触发服务端搜索"]
         # 展示事件先查询后来源
         assert shown and shown[0][0] == "call" and shown[0][1] == ["测试查询A", "测试查询B"]
         assert shown[-1][0] == "result" and len(shown[-1][1]) == 2  # type: ignore[arg-type]
-        # assistant 消息保留 server_tool_calls（跨轮回传 + 落盘用）
-        asst = [m for m in agent._conv.messages if m.get("role") == "assistant"][-1]
+        # assistant 消息保留 server_tool_calls（落盘用；出网由 get_messages_for_llm 剥）
+        asst = [m for m in agent._conv.messages if m.get("role") == "assistant"][0]
         assert asst.get("server_tool_calls") == SERVER_STC
-        assert asst.get("annotations")
+        assert asst.get("annotations") == annot
+
+    @pytest.mark.asyncio
+    async def test_server_round_stops_when_finish_is_stop(self):
+        """finish=stop 同帧答完：不回环，一次调用即终答
+
+        反例来自 journal 实测（seq 917）：模型在一帧里既发起搜索又给出完整
+        正文。此时再回环一次会让它「接着自己已写完的答案继续说」，可能输出空
+        或重复 —— 回环判据必须能识别这种已交付的轮。
+        """
+        agent = _make_clean_agent()
+        shown: list[tuple[str, object]] = []
+        agent.io.server_tool_call = lambda q: shown.append(("call", list(q)))
+        agent.io.server_tool_result = lambda s: shown.append(("result", list(s)))
+
+        calls = _mock_llm(
+            agent,
+            [
+                (
+                    {
+                        "role": "assistant",
+                        "content": "搜到了，直接答：榜一是 orca。",
+                        "server_tool_calls": SERVER_STC,
+                    },
+                    "stop",
+                ),
+                ({"role": "assistant", "content": "不该出现"}, "stop"),
+            ],
+        )
+
+        response = await agent.process("边搜边答")
+        assert len(calls) == 1
+        assert "orca" in response.content
+        assert shown  # 卡片照发
+
+    @pytest.mark.asyncio
+    async def test_server_round_limit_terminates(self):
+        """模型反复只搜不作答：撞上限后强制收尾，不死循环"""
+        from fp_core.core.agent import _SRV_ROUND_LIMIT
+
+        agent = _make_clean_agent()
+        agent.io.server_tool_call = lambda q: None
+        agent.io.server_tool_result = lambda s: None
+
+        calls = _mock_llm(
+            agent,
+            [({"role": "assistant", "content": "", "server_tool_calls": SERVER_STC}, "tool_calls")],
+        )
+
+        response = await agent.process("无限搜索")
+        # 首次调用 + 上限次回环
+        assert len(calls) == _SRV_ROUND_LIMIT + 1
+        assert response is not None
 
     @pytest.mark.asyncio
     async def test_mixed_server_and_client_tools(self):
@@ -132,12 +212,10 @@ class TestServerToolConsumption:
         )
         agent._tool_exec = type(agent._tool_exec)(registry)
 
-        calls = {"n": 0}
-
-        async def _mock_invoke(context, silent=False):
-            calls["n"] += 1
-            if calls["n"] == 1:
-                return (
+        _mock_llm(
+            agent,
+            [
+                (
                     {
                         "role": "assistant",
                         "content": "",
@@ -146,11 +224,11 @@ class TestServerToolConsumption:
                         ],
                         "server_tool_calls": SERVER_STC,
                     },
-                    None,
-                )
-            return ({"role": "assistant", "content": "echo-result"}, None)
-
-        agent._invoke_llm = _mock_invoke
+                    "tool_calls",
+                ),
+                ({"role": "assistant", "content": "echo-result"}, "stop"),
+            ],
+        )
 
         response = await agent.process("混合轮")
         assert response.content == "echo-result"
@@ -206,20 +284,25 @@ class TestServerToolConsumption:
 
         agent.session.save_context = _spy  # type: ignore[method-assign]
 
-        async def _mock_invoke(context, silent=False):
-            return (
-                {
-                    "role": "assistant",
-                    "content": "搜到了",
-                    "server_tool_calls": SERVER_STC,
-                    "annotations": [{"type": "url_citation", "url_citation": {"url": "https://example.com/a"}}],
-                },
-                None,
-            )
-
-        agent._invoke_llm = _mock_invoke
+        annot = [{"type": "url_citation", "url_citation": {"url": "https://example.com/a"}}]
+        _mock_llm(
+            agent,
+            [
+                (
+                    {"role": "assistant", "content": "搜到了", "server_tool_calls": SERVER_STC, "annotations": annot},
+                    "stop",
+                )
+            ],
+        )
         await agent.process("落盘取证")
 
         asst = [m for m in captured["ctx"] if m.get("role") == "assistant"][-1]
         assert asst.get("server_tool_calls") == SERVER_STC
-        assert asst.get("annotations") == [{"type": "url_citation", "url_citation": {"url": "https://example.com/a"}}]
+        assert asst.get("annotations") == annot
+
+        # 同一份消息的出网视图必须相反：落盘留、出网剥。
+        # 这两条断言成对存在才有判别力 —— 只锁一边会出现「能落盘但每轮白传
+        # 几十 KB 来源 JSON」或「不传但也存不下」的隐性偏斜。
+        for m in agent._conv.get_messages_for_llm():
+            assert "server_tool_calls" not in m
+            assert "annotations" not in m

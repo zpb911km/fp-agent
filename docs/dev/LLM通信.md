@@ -102,7 +102,14 @@ async def create(
 消费方：agent 主循环对 `server_tool_calls` 跳过本地执行器，**只把 queries 与
 内嵌 sources 交给展示层**（`server_tool_call` / `server_tool_result`），
 **不合成 tool message**（无对应 `tool_calls` → 下一轮被判孤儿消息 400）；
-也不触发 ON_TOOL_* 生命周期。详见《引擎》。
+也不触发 ON_TOOL_* 生命周期。回环判据是 `finish_reason`（`tool_calls` 回环、
+`stop` 终答），详见《引擎》。
+
+**入站方向：这两个键不出网。** `server_tool_calls` / `annotations` 只用于
+展示（历史卡片与引用面板），故 `to_serializable()` 保留、`get_messages_for_llm()`
+在构造请求时剔除（`_NOT_SENT_TO_LLM`）。模型不需要它们——sources 已内嵌在
+它自己那一轮的响应里，每轮重发一份同构 JSON 复本只是白烧 token 并破坏前缀
+缓存；端点也可能把它们判为未知字段。
 
 流诊断（`_diag`）：`chat_stream()` / `chat()` 在返回的 message dict 上附加
 `_diag` 键（`finish_reason` / `frames` / `tc_frames` / `stc_frames` /

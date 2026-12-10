@@ -61,6 +61,11 @@ _current_turn: contextvars.ContextVar["tuple[str, str] | None"] = contextvars.Co
 # kind → turn_id 前缀
 _TURN_KIND_CHAR = {"user": "u", "wakeup": "w", "continue": "c", "command": "k"}
 
+# 单轮内「连续服务端工具轮」上限（只防死循环，不是产出判据）。
+# 正常情形 1~2 轮即收敛：模型搜完就在下一轮把答案写出来。取 6 是给
+# 「多轮深搜」留余量，同时保证模型反复说「我再搜一下」时必然终止。
+_SRV_ROUND_LIMIT = 6
+
 
 class TurnBusyError(RuntimeError):
     """实例已有轮在跑时又尝试起轮 —— 单实例单轮不变量被打破。
@@ -1181,9 +1186,9 @@ class Agent:
 
         # ── 子 agent 静默模式：抑制 spinner / LLM 流等 UI 输出 ──
         _silent = os.environ.get(SILENT_ENV) == "1"
-        # 服务端工具轮「只思考、不产出正文」的补救次数（见下方 server_calls 块）：
-        # 上限 2，避免模型持续空产出时死循环。
-        _srv_empty = 0
+        # 服务端工具轮的回环计数（语义见下方 server_calls 块）：
+        # 数的是「本轮连续第几次服务端工具轮」，只用来防死循环。
+        _srv_rounds = 0
 
         while True:
             # ── 中断检查（支持 signal handler 和 cancel() 两种途径） ──
@@ -1459,22 +1464,35 @@ class Agent:
                 # 服务端工具**不是**工具调用：结果已内嵌在本次响应中。
                 # 绝不合成 role=tool 消息 —— 它没有对应的 tool_calls，
                 # 下一轮会被端点判为孤儿消息（400），且污染对话序列。
-                # 若模型只思考、未产出正文也没调本地工具（实测 deepseek
-                # thinking 模式偶发），回环一次让它在已有 sources 上作答，
-                # 避免「搜完就断联、前端一片空白」。
-                _no_output = not tool_calls and not str(assistant_msg.get("content") or "").strip()
-                if _no_output and _srv_empty < 2:
-                    _srv_empty += 1
-                    # 端点硬约束：消息序列末尾不能是 assistant（「继续续写」
-                    # 需 beta 的 prefix:true，实测会 400）。故注入一条承接
-                    # 消息，让模型基于已得 sources 作答，而不是空回复卡死。
-                    self._conv.add_user_message("请基于你刚才联网搜索得到的来源，继续回答我的问题。")
+                #
+                # ── 回环判据的语义 = 「本轮是不是终答」，由端点声明，不由正文猜 ──
+                # 服务端工具与本地工具的回环理由不同：本地工具存在「信息缺口」
+                # （结果不在模型手里，必须回送）；服务端工具的 sources 已内嵌在
+                # 它自己这一轮的响应里，信息不缺 —— 回环只为了让它把答案写出来。
+                # 所以判据不看正文有没有（模型常先写「我搜一下」再搜，正文非空
+                # 但并没说完整），只看端点给的 finish_reason：
+                #   "tool_calls" → 模型自述本轮是工具轮、没说完 → 回环作答
+                #   "stop"       → 本轮已交付（含「边搜边答完」同帧的情形）
+                #                  → 落到下方终答 break
+                # finish_reason 缺失（非流式 / 未覆盖的 provider）→ 保守回环：
+                # 宁可多跑一轮也不吞掉答案，由 _SRV_ROUND_LIMIT 封顶。
+                _diag_now: dict[str, Any] = getattr(self, "_last_llm_diag", None) or {}
+                _fin: str | None = _diag_now.get("finish_reason")
+                _srv_open: bool = _fin == "tool_calls" or _fin is None
+                if not tool_calls and _srv_open and _srv_rounds < _SRV_ROUND_LIMIT:
+                    _srv_rounds += 1
+                    # 不注入假 user 消息：序列末尾留 assistant（sources 已在它
+                    # 本轮上下文里），再调一次即为「把话说完」。注入会在会话
+                    # 历史里留下一条用户从未说过的消息，而且会被落盘。
                     await self.lifecycle.emit(
                         LifecycleHook.ON_ITERATION,
                         tools_executed=0,
                         msg_count=len(self._conv.messages),
                     )
                     continue
+                if _srv_open and _srv_rounds >= _SRV_ROUND_LIMIT:
+                    # 撞上限仍未收敛：必须留痕，否则「为什么没作答」无从判断。
+                    self.io.warning(f"⚠️ 服务端工具连续 {_srv_rounds} 轮未收敛，强制收尾")
 
             if tool_calls:
                 sel_tool_names = [tc["function"]["name"] for tc in tool_calls]

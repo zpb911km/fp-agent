@@ -15,6 +15,13 @@ ConversationState — 上下文状态的唯一所有者
 
 from typing import Any
 
+# 仅供本进程消费、**不得出网**的消息键。
+#   server_tool_calls / annotations —— 服务端工具产物：落盘保留（to_serializable
+#   要它们画历史卡片与引用面板），但请求载荷里必须剔除。模型不需要它们：搜索
+#   结果已内嵌在它自己那一轮的响应里，每轮回传一份同构 JSON 复本只是白烧 token
+#   并破坏前缀缓存（这些键还可能被端点判为未知字段）。
+_NOT_SENT_TO_LLM: frozenset[str] = frozenset({"server_tool_calls", "annotations"})
+
 
 class ConversationState:
     """上下文状态的唯一所有者"""
@@ -148,6 +155,11 @@ class ConversationState:
           DeepSeek v4 / DashScope 带 tools 的请求要求把各轮思维链回传并拼入上下文。
         - with_tools=False：剥离 reasoning_content。不带 tools 时 API 会忽略
           这些字段，回传纯属浪费 token。
+
+        server_tool_calls / annotations 任何情况都不出网（见 _NOT_SENT_TO_LLM）：
+        它们的用途是展示层画搜索卡片与引用面板，落盘保留（to_serializable），
+        但模型不需要 —— sources 已内嵌在它自己那一轮的响应里，回传只是把同一份
+        几十 KB 的 JSON 复本每轮重发，白烧 token 并破坏前缀缓存。
         """
         msgs = list(self._messages)
         if len(msgs) <= 1:
@@ -155,7 +167,9 @@ class ConversationState:
         system = msgs[0]
         repaired = self._repair_ordering(msgs[1:])
         # 下划线前缀 = 进程内协议标记（如 _drained 忙时注入标记），不得出网
-        result = [system] + [{k: v for k, v in m.items() if not k.startswith("_")} for m in repaired]
+        result = [system] + [
+            {k: v for k, v in m.items() if not k.startswith("_") and k not in _NOT_SENT_TO_LLM} for m in repaired
+        ]
         if not with_tools:
             result = [{k: v for k, v in m.items() if k != "reasoning_content"} for m in result]
         return result
