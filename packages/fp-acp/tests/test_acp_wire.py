@@ -382,6 +382,124 @@ async def test_session_load_replays_history(srv: ACPServer, monkeypatch, tmp_pat
     assert "system" not in json.dumps(kinds)
 
 
+_SERVER_STC: list[dict[str, Any]] = [
+    {
+        "index": 0,
+        "calls": [
+            {
+                "id": "srvtoolu_s_replay_01",
+                "type": "deepseek_web_search",
+                "kind": "search",
+                "action": {"type": "search", "queries": ["github 今日趋势", "github trending"]},
+                "status": "completed",
+                "sources": [
+                    {
+                        "type": "url",
+                        "url": "https://example.com/trend",
+                        "title": "趋势榜",
+                        "snippet": "今日 star 增量",
+                    }
+                ],
+            }
+        ],
+    }
+]
+
+
+@pytest.mark.asyncio
+async def test_session_load_replays_server_tool_cards(srv: ACPServer, monkeypatch, tmp_path):
+    """回放必须补发服务端搜索卡片：结果内嵌在 assistant 消息里，没人替它发就丢
+
+    实时轮由 ``io.server_tool_call/result`` 直发；``session/load`` 是从磁盘重放，
+    只有把 ``server_tool_calls`` 里的 queries/sources 重新发成
+    ``tool_call(kind=search)`` + ``tool_call_update(completed)``，IDE 才看得见来源。
+    """
+    history = [
+        {"role": "user", "content": "今天榜一是什么"},
+        {
+            "role": "assistant",
+            "content": "搜到了，榜一是 X",
+            "server_tool_calls": _SERVER_STC,
+            "annotations": [{"type": "url_citation", "url_citation": {"url": "https://example.com/trend"}}],
+        },
+    ]
+
+    class _Info:
+        session_id = "sess_old"
+
+    monkeypatch.setattr(srv_mod, "portal", _FakePortal(_FakeSessions(load_result=_Info(), history=history)))
+    origin = os.getcwd()
+    try:
+        await srv._handle_session_load({"sessionId": "sess_old", "cwd": str(tmp_path)})
+    finally:
+        os.chdir(origin)
+
+    updates = _updates(srv)
+    assert [u["sessionUpdate"] for u in updates] == [
+        "user_message_chunk",
+        "tool_call",  # 搜索发起（先于正文，与实时轮同序）
+        "tool_call_update",  # 来源列表
+        "agent_message_chunk",
+    ]
+    call, result = updates[1], updates[2]
+    assert call["kind"] == "search"
+    assert "github 今日趋势" in call["title"]
+    assert call["rawInput"]["queries"] == ["github 今日趋势", "github trending"]
+    assert call["toolCallId"] == "srvtoolu_s_replay_01"
+    # 配对不变量：结果必须挂在同一张卡片上
+    assert result["toolCallId"] == call["toolCallId"]
+    assert result["status"] == "completed"
+    text = result["content"][0]["content"]["text"]
+    assert "趋势榜" in text and "https://example.com/trend" in text
+
+
+@pytest.mark.asyncio
+async def test_session_load_replays_server_tools_without_text(srv: ACPServer, monkeypatch, tmp_path):
+    """只搜索、没正文的 assistant 消息：正文片段照旧跳过，卡片仍要回放"""
+    history = [
+        {"role": "user", "content": "搜一下"},
+        {"role": "assistant", "content": "", "server_tool_calls": _SERVER_STC},
+    ]
+
+    class _Info:
+        session_id = "sess_old"
+
+    monkeypatch.setattr(srv_mod, "portal", _FakePortal(_FakeSessions(load_result=_Info(), history=history)))
+    origin = os.getcwd()
+    try:
+        await srv._handle_session_load({"sessionId": "sess_old", "cwd": str(tmp_path)})
+    finally:
+        os.chdir(origin)
+
+    kinds = [u["sessionUpdate"] for u in _updates(srv)]
+    assert kinds == ["user_message_chunk", "tool_call", "tool_call_update"]
+
+
+@pytest.mark.asyncio
+async def test_session_load_server_tool_pairing_without_id(srv: ACPServer, monkeypatch, tmp_path):
+    """落盘缺调用 id（老会话/异常写入）：兜底 id 必须**一次算定**给两帧复用
+
+    否则 ``_send_server_tool_update`` 各造一个 uuid，结果会挂到一张不存在的卡片上。
+    """
+    stc = [{"index": 0, "calls": [{"action": {"queries": ["q1"]}, "sources": [{"url": "https://e.com"}]}]}]
+    history = [{"role": "assistant", "content": "答", "server_tool_calls": stc}]
+
+    class _Info:
+        session_id = "sess_old"
+
+    monkeypatch.setattr(srv_mod, "portal", _FakePortal(_FakeSessions(load_result=_Info(), history=history)))
+    origin = os.getcwd()
+    try:
+        await srv._handle_session_load({"sessionId": "sess_old", "cwd": str(tmp_path)})
+    finally:
+        os.chdir(origin)
+
+    tools = [u for u in _updates(srv) if u["sessionUpdate"].startswith("tool_call")]
+    assert len(tools) == 2
+    assert tools[0]["toolCallId"] == tools[1]["toolCallId"]
+    assert tools[0]["toolCallId"].startswith("srvtoolu_")
+
+
 @pytest.mark.asyncio
 async def test_session_load_current_memory_session_ok(srv: ACPServer, monkeypatch, tmp_path):
     """刚 session/new 的会话尚未落盘（惰性建文件）——load 它必须成功且回放为空，

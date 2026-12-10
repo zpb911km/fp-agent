@@ -70,6 +70,14 @@ content 块列出来源 `[N] title — url`），由客户端原生渲染卡片�
 服务端工具**不走** `ON_TOOL_*` 生命周期钩子（避免插件误拦截服务端调用），
 ACPIO 的实现在 io 方法直发路径上。
 
+**历史回放也要补卡片**：服务端工具的结果内嵌在 assistant 消息里
+（`server_tool_calls[].calls[].action.queries` / `.sources`，随会话落盘），
+`session/load` 从磁盘重放时由 `_replay_server_tools` 按同一形状补发
+`tool_call` + `tool_call_update`（每组调用一对，id 取落盘原始 id；缺失时
+**一次算定**再给两帧复用，否则 call 与 result 各造一个 uuid 配不成对）。
+只搜索、无正文的消息正文片段照旧跳过，卡片仍回放。ACP 没有「字符区间引用」
+概念，`annotations` 不上报——来源列表即引用面板。
+
 **版本协商**：客户端声明 `protocolVersion`，本端只支持 `1`（v2 仍是 Draft）——
 匹配则回显 `1`；请求更高版本时回 `1`，是否继续由客户端决定，绝不假装支持。
 

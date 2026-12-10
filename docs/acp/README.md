@@ -57,10 +57,10 @@ v2 目前是 Draft，客户端请求 v2 时按协商规则回退到 v1（客户�
 | `session/list` | 请求四字段（`cwd`/`cursor`/`additionalDirectories`/`_meta`）**全可选**，发 `{}` 必须成功；`cwd` 按**每条会话自己的** cwd 过滤（realpath 归一，尾斜杠/软链等价）；键值游标分页（`_LIST_PAGE_SIZE=50`，末页无 `nextCursor`）；`updatedAt` 转 ISO 8601。老会话（meta 无 `cwd`）不带 `cwd` 时可见但 `cwd` 为空、`_meta.cwdUnknown=true` |
 | 多会话并存 | 同一连接 `_sessions[sid]` 会话表；第二个 `session/new` **不顶掉**第一个；`session/prompt` 未知 sid → `-32602`；turn 内通知带**该会话自己**的 sid；`session/cancel` 只作用于目标会话 |
 | 跨会话并发 | **排队**而非拒绝：`_turn_lock` 串行占用 core 执行槽（规范无「必须并发」的 MUST）。同会话并发仍是客户端 bug → `-32600`。`_turn_lock` 只管本进程起的轮，空闲泵起的唤醒轮在锁外跑 → 起轮前 `_await_core_idle()`（有界 30s）让位，别撞 core 的单实例单轮闸门 |
-| `session/load` 历史回放 | 响应**之前**用 `user_message_chunk`/`agent_message_chunk` 回放全量历史；会话不存在 → `-32602`；已 `session/new` 但未落盘的内存态空会话可正常 load（回放为空） |
+| `session/load` 历史回放 | 响应**之前**用 `user_message_chunk`/`agent_message_chunk` 回放全量历史（含服务端搜索卡片：`server_tool_calls` 的 queries/sources 补发成 `tool_call`+`tool_call_update` 一对，只搜索无正文也补，缺 id 时 id 一次算定复用）；会话不存在 → `-32602`；已 `session/new` 但未落盘的内存态空会话可正常 load（回放为空） |
 | `resource_link` | baseline MUST，转为「仅引用未附带内容」提示，不再静默丢弃 |
 | `ToolKind` | 只发 schema 枚举内取值（`bash→execute`、未知→`other`） |
-| 服务端工具显示 | core 的 `server_tool_call`/`server_tool_result` io 方法映射为 `tool_call(kind="search")` + `tool_call_update(sources)`，客户端原生渲染；服务端工具不走 `ON_TOOL_*` 钩子（io 方法直发路径），卡片由 Zed 等客户端画 |
+| 服务端工具显示 | core 的 `server_tool_call`/`server_tool_result` io 方法映射为 `tool_call(kind="search")` + `tool_call_update(sources)`，客户端原生渲染（历史回放由 `_replay_server_tools` 按同一形状补发）；服务端工具不走 `ON_TOOL_*` 钩子（io 方法直发路径），卡片由 Zed 等客户端画 |
 | `ToolCallContent` | 统一 `{"type":"content"/"diff"/"terminal"}` union 包装，`diff.path` 绝对化 |
 | `rawInput` | 传 object（原始参数），不再传格式化字符串；不填 `rawOutput`（工具结果是字符串） |
 | `toolCallId` | 按 fp-core 传入的真实 call id 配对，并行同名工具不错配 |

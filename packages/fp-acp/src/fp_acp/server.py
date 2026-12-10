@@ -1889,9 +1889,16 @@ class ACPServer:
             self._log(f"读取会话历史失败，跳过回放: {e}")
             return
         replayed = 0
+        tool_replayed = 0
         for msg in history:
             role = msg.get("role")
             content = msg.get("content")
+            if role == "assistant":
+                # 服务端工具（DeepSeek 搜索等）：结果内嵌在这条 assistant 消息里
+                # （server_tool_calls[].calls[].action.queries / .sources，随会话落盘）。
+                # 回放必须补发 call+result 两张卡片，否则 session/load 之后来源全无
+                # ——实时轮走 io.server_tool_call/result，回放轮没人替它发。
+                tool_replayed += self._replay_server_tools(session_id, msg.get("server_tool_calls"))
             if not isinstance(content, str) or not content.strip():
                 continue
             if role == "user":
@@ -1912,7 +1919,68 @@ class ACPServer:
                 },
             )
             replayed += 1
-        self._log(f"会话历史回放: {replayed} 条")
+        self._log(f"会话历史回放: {replayed} 条" + (f"，服务端工具卡片 {tool_replayed} 组" if tool_replayed else ""))
+
+    def _replay_server_tools(self, sid: str, server_tool_calls: Any) -> int:
+        """回放一条 assistant 消息内嵌的服务端工具产物（call → result 成对）
+
+        数据形状与主循环消费的那份完全一致（``agent.py`` 的服务端工具分支）：
+        ``server_tool_calls`` 的每个元素是**一次调用组**，组内各 ``calls[]`` 的
+        ``action.queries`` 与 ``sources`` 合并成「一组查询 + 一份来源列表」，
+        先发 ``tool_call`` 再发 ``tool_call_update``，与实时轮 io 的发射顺序对齐。
+
+        ACP 没有「字符区间引用」这个概念（``annotations`` 不上报，IDE 侧也没有
+        承载它的 UI），来源列表即引用面板。
+
+        Args:
+            sid: 会话 id（回放恒有值）
+            server_tool_calls: 消息上的 ``server_tool_calls`` 字段（可能缺失/非法）
+
+        Returns:
+            实际发出的卡片组数（仅用于回放日志）
+        """
+        if not isinstance(server_tool_calls, list) or not server_tool_calls:
+            return 0
+        sent = 0
+        for raw_group in cast("list[Any]", server_tool_calls):
+            if not isinstance(raw_group, dict):
+                continue
+            group = cast("dict[str, Any]", raw_group)
+            raw_calls = group.get("calls")
+            calls = cast("list[Any]", raw_calls) if isinstance(raw_calls, list) else []
+            queries: list[str] = []
+            sources: list[dict[str, Any]] = []
+            call_id = ""
+            for raw_call in calls:
+                if not isinstance(raw_call, dict):
+                    continue
+                call = cast("dict[str, Any]", raw_call)
+                if not call_id and call.get("id"):
+                    # 用落盘的原始调用 id：同一会话多次 load 得到同一张卡片
+                    call_id = str(call["id"])
+                action = call.get("action")
+                if isinstance(action, dict):
+                    raw_q = cast("dict[str, Any]", action).get("queries")
+                    if isinstance(raw_q, list):
+                        queries.extend(str(q) for q in cast("list[Any]", raw_q))
+                raw_s = call.get("sources")
+                if isinstance(raw_s, list):
+                    for raw_source in cast("list[Any]", raw_s):
+                        if isinstance(raw_source, dict):
+                            sources.append(cast("dict[str, Any]", raw_source))
+            if not queries and not sources:
+                continue
+            # 缺原始 id 时**一次算定**再复用：_send_server_tool_update 的兜底是
+            # 每次调用现造一个 uuid，call 与 result 各造一个就配不成对（IDE 里
+            # 结果会挂到一张不存在的卡片上）。
+            if not call_id:
+                call_id = f"srvtoolu_{uuid.uuid4().hex[:12]}"
+            if queries:
+                self._send_server_tool_update(sid, "call", {"id": call_id, "queries": queries})
+            if sources:
+                self._send_server_tool_update(sid, "result", {"id": call_id, "sources": sources})
+            sent += 1
+        return sent
 
     # ── 客户端转发的 MCP server（会话私有）────────────────
 
