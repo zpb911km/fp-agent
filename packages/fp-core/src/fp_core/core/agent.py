@@ -659,7 +659,14 @@ class Agent:
         assistant_msg: dict[str, Any] | None = None
         # 服务端工具声明按 provider 注入（config LLM_PROVIDERS.<p>.server_tools）；
         # 未声明的 provider 保持原样——请求字节级不变。
-        _tools = self._tool_exec.get_definitions() + self._server_tool_decls()
+        _srv_decls = self._server_tool_decls()
+        # 实测：混装（function 工具 + 服务端工具）时端点不报错，但模型几乎
+        # 从不选服务端工具（会退化成 bash/curl 反复抓页面）。故提供一条
+        # 纯服务端通道：仅声明服务端工具时模型必然使用它。默认关闭。
+        if _srv_decls and os.environ.get("FP_SERVER_ONLY") == "1":
+            _tools = _srv_decls
+        else:
+            _tools = self._tool_exec.get_definitions() + _srv_decls
 
         try:
             async for event in self._llm.chat_stream(
@@ -705,12 +712,30 @@ class Agent:
             msg = {"role": "assistant", "content": "", "_interrupted": True}
             return msg, usage
 
+        # 诊断字段（finish_reason / 帧计数 / 工具声明面）：从 done 的 msg 里取出，
+        # 不进 rebuilt msg → 不落盘、不回传端点，只喂 ON_AFTER_LLM_CALL 观察面。
+        _diag: dict[str, Any] = dict(assistant_msg.get("_diag") or {})
         msg = {"role": "assistant", "content": assistant_msg.get("content", "")}
         if assistant_msg.get("reasoning_content"):
             msg["reasoning_content"] = assistant_msg["reasoning_content"]
         if assistant_msg.get("tool_calls"):
             msg["tool_calls"] = assistant_msg["tool_calls"]
+        # 服务端工具（DeepSeek deepseek_web_search 等）：结果内嵌在本次响应里，
+        # 必须透传到主循环，否则 server_tool_call/server_tool_result 永不发射
+        # （之前这里是静默丢弃 → 前端永远看不到来源，且模型搜完就空回复）。
+        if assistant_msg.get("server_tool_calls"):
+            msg["server_tool_calls"] = assistant_msg["server_tool_calls"]
+        if assistant_msg.get("annotations"):
+            msg["annotations"] = assistant_msg["annotations"]
         msg["_interrupted"] = False
+
+        # 请求侧工具声明面（判断「这轮到底声明了服务端工具没有」的直接证据）
+        _diag["tools_decl"] = {
+            "functions": max(0, len(_tools or []) - len(_srv_decls or [])),
+            "server": len(_srv_decls or []),
+            "server_only": bool(_srv_decls) and _tools is _srv_decls,
+        }
+        self._last_llm_diag = _diag
 
         return msg, usage
 
@@ -1156,6 +1181,9 @@ class Agent:
 
         # ── 子 agent 静默模式：抑制 spinner / LLM 流等 UI 输出 ──
         _silent = os.environ.get(SILENT_ENV) == "1"
+        # 服务端工具轮「只思考、不产出正文」的补救次数（见下方 server_calls 块）：
+        # 上限 2，避免模型持续空产出时死循环。
+        _srv_empty = 0
 
         while True:
             # ── 中断检查（支持 signal handler 和 cancel() 两种途径） ──
@@ -1340,6 +1368,8 @@ class Agent:
                 usage=_usage,
                 model=self.model,
                 latency_ms=_llm_latency_ms,
+                # 流终态 + 请求侧工具声明面（journal 等观察面消费；不参与决策）
+                stream_diag=getattr(self, "_last_llm_diag", None) or {},
             )
             if ctx.data.get("modified_response"):
                 assistant_msg = ctx.data["modified_response"]
@@ -1426,8 +1456,25 @@ class Agent:
                         self.io.server_tool_call(_queries)
                     if _sources:
                         self.io.server_tool_result(_sources)
-                    sc_id, text = self._format_server_tool_result(sc)
-                    await self._append_tool_message(sc_id, text)
+                # 服务端工具**不是**工具调用：结果已内嵌在本次响应中。
+                # 绝不合成 role=tool 消息 —— 它没有对应的 tool_calls，
+                # 下一轮会被端点判为孤儿消息（400），且污染对话序列。
+                # 若模型只思考、未产出正文也没调本地工具（实测 deepseek
+                # thinking 模式偶发），回环一次让它在已有 sources 上作答，
+                # 避免「搜完就断联、前端一片空白」。
+                _no_output = not tool_calls and not str(assistant_msg.get("content") or "").strip()
+                if _no_output and _srv_empty < 2:
+                    _srv_empty += 1
+                    # 端点硬约束：消息序列末尾不能是 assistant（「继续续写」
+                    # 需 beta 的 prefix:true，实测会 400）。故注入一条承接
+                    # 消息，让模型基于已得 sources 作答，而不是空回复卡死。
+                    self._conv.add_user_message("请基于你刚才联网搜索得到的来源，继续回答我的问题。")
+                    await self.lifecycle.emit(
+                        LifecycleHook.ON_ITERATION,
+                        tools_executed=0,
+                        msg_count=len(self._conv.messages),
+                    )
+                    continue
 
             if tool_calls:
                 sel_tool_names = [tc["function"]["name"] for tc in tool_calls]

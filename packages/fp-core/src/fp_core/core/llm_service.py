@@ -239,6 +239,16 @@ class LLMService:
         if getattr(message, "annotations", None):
             msg["annotations"] = message.annotations
 
+        # 非流式诊断（与 _stream_once 同构；agent 侧取出后剥离）
+        msg["_diag"] = {
+            "stream": False,
+            "finish_reason": response.choices[0].finish_reason if response.choices else None,
+            "content_chars": len(msg.get("content") or ""),
+            "reasoning_chars": len(msg.get("reasoning_content") or ""),
+            "tool_names": [tc["function"]["name"] for tc in msg.get("tool_calls", [])],
+            "stc_groups": len(msg.get("server_tool_calls") or []),
+        }
+
         return LLMResult(message=msg, usage=usage)
 
     async def chat_stream(
@@ -321,8 +331,26 @@ class LLMService:
         # 服务端工具结果（DeepSeek 实测：末 chunk delta 整体下发，非增量）
         server_tool_calls: list[dict[str, Any]] | None = None
         annotations: list[dict[str, Any]] | None = None
+        # ── 流诊断（只供观察面/journal，不进消息体） ──
+        # 动机：finish_reason 此前被解析后丢弃，导致「thinking 开了却既无
+        # tool_calls 也无 server_tool_calls」的空轮无法区分成因——
+        # 是模型自己收尾（stop），还是帧被丢（finish_reason=tool_calls 但没内容）。
+        _diag: dict[str, Any] = {
+            "stream": True,
+            "finish_reason": None,
+            "frames": 0,
+            "tc_frames": 0,
+            "stc_frames": 0,
+        }
 
         async for chunk in self._client.chat.completions.create_stream(**kwargs):
+            _diag["frames"] += 1
+            if chunk.finish_reason:
+                _diag["finish_reason"] = chunk.finish_reason
+            if chunk.tool_calls:
+                _diag["tc_frames"] += 1
+            if chunk.server_tool_calls:
+                _diag["stc_frames"] += 1
             # ── 文本 token ──
             # 空 delta（content=""）不产事件：provider 在流首/工具轮常发空帧，
             # 下传会被前端当成「正文已到」→ 思考栏提前折叠、空卡片凭空出现
@@ -387,6 +415,13 @@ class LLMService:
             msg["server_tool_calls"] = server_tool_calls
         if annotations:
             msg["annotations"] = annotations
+
+        # 诊断汇总（agent 侧会取出并从消息体剥离，落盘/回传均不带）
+        _diag["content_chars"] = len(content)
+        _diag["reasoning_chars"] = len(msg.get("reasoning_content") or "")
+        _diag["tool_names"] = [str(tc.get("function", {}).get("name", "")) for tc in msg.get("tool_calls", [])]
+        _diag["stc_groups"] = len(server_tool_calls or [])
+        msg["_diag"] = _diag
 
         yield StreamEvent(type="done", data=msg)
 

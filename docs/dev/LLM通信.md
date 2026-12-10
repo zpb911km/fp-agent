@@ -99,8 +99,18 @@ async def create(
 | `server_tool_calls` | `[{index, calls: [{id, type, kind, action: {queries}, status, sources: [{url, title, snippet}]}]}]` | 服务端已完成的调用 + 内嵌结果；流式下在**末 chunk delta 整体下发**（非增量） |
 | `annotations` | `[{type: "url_citation", url_citation: {url, title, start_index, end_index}}]` | 内联引用（带字符区间），供展示层做引用卡片 |
 
-消费方：agent 主循环对 `server_tool_calls` 跳过本地执行器，按内嵌 sources
-合成 tool message（不触发 ON_TOOL_* 生命周期）；详见《引擎》。
+消费方：agent 主循环对 `server_tool_calls` 跳过本地执行器，**只把 queries 与
+内嵌 sources 交给展示层**（`server_tool_call` / `server_tool_result`），
+**不合成 tool message**（无对应 `tool_calls` → 下一轮被判孤儿消息 400）；
+也不触发 ON_TOOL_* 生命周期。详见《引擎》。
+
+流诊断（`_diag`）：`chat_stream()` / `chat()` 在返回的 message dict 上附加
+`_diag` 键（`finish_reason` / `frames` / `tc_frames` / `stc_frames` /
+`stc_groups` / `content_chars` / `reasoning_chars` / `tool_names`）。
+`finish_reason` 此前解析后即丢弃，导致「thinking 开了却既无 `tool_calls` 也无
+`server_tool_calls`」的空轮无法归因；它是区分**模型主动收尾**（`stop`）与
+**帧被丢/截断**（`tool_calls`/`length` 却无对应正文）的唯一硬判据。
+该键由 agent 侧取出后从消息体剥离，**不落盘、不回传端点**。
 
 ---
 
