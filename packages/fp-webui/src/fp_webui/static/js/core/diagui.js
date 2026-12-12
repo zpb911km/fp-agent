@@ -2,7 +2,7 @@
    FP WebUI — 指认式报障界面（diagui）
 
    入口，**两端都算数**（不是"移动端专用"）：
-     · 移动端主入口：长按顶栏 💤（`#haloBtn`，40×44，手指按得准，见 bindPressEntry）
+     · 移动端主入口：长按顶栏 🧩（`#fpAddonBtn`，38×44，手指按得准，见 bindPressEntry）
      · 移动端兜底：长按屏幕右下角 16×16 隐形热区（`.fp-diag-handle`）——
        窄屏抽屉展开时顶栏被 scrim(110)/抽屉(120) 盖死，那时只有它可达
      · 桌面：Ctrl+Shift+B
@@ -130,12 +130,12 @@ function ensureStyle() {
     '.fp-diag-pill button{flex:0 0 auto;background:#24354a;color:#dbe5f0;border:0;',
     'border-radius:6px;padding:4px 10px;font:inherit;cursor:pointer}',
     '.fp-diag-pill button.x{background:transparent;color:#7a848e}',
-    /* 顶栏 💤 兼任长按入口（diag 开着才注入：?diag=0 时这段样式不存在）。
+    /* 顶栏 🧩 兼任长按入口（diag 开着才注入：?diag=0 时这段样式不存在）。
        manipulation = 关双击缩放、保留滚动；callout/user-select 关掉长按时
        浏览器自己的文本选择/长按菜单，跟我们的 600ms 抢手势。
        `.topbar-btn`(components.css) 前两条本来就有——这里重声明是**故意的**：
        入口手势不该依赖业务样式表里某个声明哪天不被改掉；callout 则是它没有的。 */
-    '#haloBtn{touch-action:manipulation;-webkit-touch-callout:none;',
+    '#fpAddonBtn{touch-action:manipulation;-webkit-touch-callout:none;',
     '-webkit-user-select:none;user-select:none}'
   ].join('');
   document.head.appendChild(s);
@@ -584,11 +584,11 @@ function toast(msg, bad) {
 /* ── 入口：长按（移动端主入口，两个落点同一套逻辑）──────────
    **一个动作挂两个元素，不是一个**——因为两处的"可达状态集合"互补：
 
-     · 主入口 `#haloBtn`（顶栏 💤，实测 box 40×44）——手指按得准。
+     · 主入口 `#fpAddonBtn`（顶栏 🧩，实测 box 38×44）——手指按得准。
        这条是从「16×16 角热区」换过来的直接理由：隐蔽是它的优点，
        抠手指是它的缺点。真机上更常见的不是"按到了"，而是"按飘了"。
      · 兜底 `#fp-diag-handle`（右下角 16×16 隐形热区）——窄屏抽屉展开时，
-       scrim(110)/抽屉(120) 把顶栏(z-index:10)整条盖死，💤 在那个状态下
+       scrim(110)/抽屉(120) 把顶栏(z-index:10)整条盖死，🧩 在那个状态下
        根本按不到；而"想报的那一屏"很可能正是抽屉开着的这一屏。
        它 position:fixed + z-index 9997：恒在抽屉/scrim 之上（任何状态可达），
        恒在 mask(9998) 之下（进模式后被盖住，不与指认抢事件）；落点在状态栏
@@ -596,23 +596,23 @@ function toast(msg, bad) {
      · 为什么不绑原来的 `.status-bar`：20px 高的细条，手指按不准，且同样会被
        抽屉盖死（这正是当初做角热区的原因）。
 
-   挂在 💤 这种**业务按钮**上必须交代三条：
-     · 短按照旧切光环：冻结从 pointerdown 就起，但阈值内松手 → 静默回滚、
+   挂在 🧩 这种**业务按钮**上必须交代三条：
+     · 短按照旧开插件面板：冻结从 pointerdown 就起，但阈值内松手 → 静默回滚、
        时间轴不留 F 记录，用户感知不到（见下 cancel）。
-     · 长按成立后必须**吞掉紧随的那一次 click**：否则一松手 `toggleHalo()`
-       被顺带执行——"我想报障，结果光环被切了"。见 bindSwallow。
-     · 💤 有业务语义，但**不进点击忽略表**（diag.js `watchInput` 只筛
+     · 长按成立后必须**吞掉紧随的那一次 click**：否则一松手 `togglePanel()`
+       被顺带执行——"我想报障，结果面板弹了"。见 bindSwallow。
+     · 🧩 有业务语义，但**不进点击忽略表**（diag.js `watchInput` 只筛
        `.fp-diag-*`，没有它）：报障时它仍是可指认的目标——「我点这个按钮
        没反应」这类反馈正需要它。 */
 var HANDLE_ID = 'fp-diag-handle';
-var MAIN_ENTRY_ID = 'haloBtn';   // 顶栏 💤（appearance.js 的 halo 开关）
+var MAIN_ENTRY_ID = 'fpAddonBtn';   // 顶栏 🧩（protocol-draft 插件管理器按钮）
 
 /* 长按成立 → 吞掉这一次 click（一次性 + 超时自清，别误吞下一次正常点击） */
 var _swallow = null, _swallowUntil = 0;
 
 function bindSwallow() {
-  /* 必须在**捕获段**拦：`onclick="toggleHalo()"` 是元素自身的监听器，只在事件
-     到达目标时才跑；在 document 捕获段 stopPropagation，它就不成立了。
+  /* 必须在**捕获段**拦：🧩 的 click（togglePanel）是元素自身的监听器，
+     只在事件到达目标时才跑；在 document 捕获段 stopPropagation，它就不成立了。
      挂元素自己身上没用——AT_TARGET 阶段按注册顺序执行，解析期的 inline 属性
      早于我们的 addEventListener 注册。 */
   document.addEventListener('click', function (e) {
@@ -698,7 +698,18 @@ function armSwallow(node) {
 function bindEntries() {
   bindSwallow();
   bindPressEntry(ensureHandle());                               // 兜底：右下角 16×16
-  bindPressEntry(document.getElementById(MAIN_ENTRY_ID));        // 主入口：顶栏 💤
+  /* 主入口：顶栏 🧩。该按钮由 protocol-draft 插件异步创建（动态 import），
+     diaguiInit 同步执行时它还不存在 → MutationObserver 等它出现再绑。 */
+  var mainBtn = document.getElementById(MAIN_ENTRY_ID);
+  if (mainBtn) {
+    bindPressEntry(mainBtn);
+  } else {
+    var mo = new MutationObserver(function (mutations) {
+      var el = document.getElementById(MAIN_ENTRY_ID);
+      if (el) { mo.disconnect(); bindPressEntry(el); }
+    });
+    mo.observe(document.body, { childList: true, subtree: true });
+  }
 }
 
 /* ── 事故自动闸门的小条 ────────────────────────────────────
@@ -758,7 +769,7 @@ function bindAltClick() {
 
 export function init() {
   ensureStyle();          // 热区要在 init 就位：样式若等到 enter() 才注入，热区会是个裸 div
-  bindEntries();          // 顶栏 💤（主入口）+ 右下角 16×16（兜底），同一套长按逻辑
+  bindEntries();          // 顶栏 🧩（主入口）+ 右下角 16×16（兜底），同一套长按逻辑
   bindAltClick();
   onAutoLatch(function (phase) {
     if (phase === 'latched') showPill(autoReason());
