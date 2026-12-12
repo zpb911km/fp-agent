@@ -254,9 +254,9 @@ fp-webui
 表面上的影像 —— 详见下面的「投影」。
 
 > **已迁移为 addon**：`halo.js` / `proj.js` 从主仓 `static/js/` 迁入
-> `addons/halo-proj/`，由 `main.js` 动态 import 加载。顶栏 ✨/💤 开关按钮
-> 已移除——halo 是否显示取决于插件是否加载 + `localStorage.webui_halo`
-> （`on`/`off`）。addon 的 `index.js` 负责注入 DOM/CSS 并读 localStorage 初始化。
+> `addons/halo-proj/`，由 protocol-draft 面板加载（`enabled_by_default: true`，
+> 登录后自动激活）。顶栏 ✨/💤 开关按钮已移除——halo 是否显示取决于
+> 面板中 halo-proj 的开关状态。
 
 - **实现**：`halo.js` 用 Canvas 2D 逐帧绘制，移植自
   `tools/halo2139_sim.py`（Rain World `OracleGraphics.Halo` 的逐参数复现）——

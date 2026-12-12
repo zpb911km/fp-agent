@@ -106,9 +106,6 @@ import('/addons/protocol-draft/index.js').catch(function (e) {
   console.warn('[addons] 引导插件未加载（不影响主应用）:', e);
 });
 
-/* ── halo-proj addon：光环背景 + 投影层 ──────────────────────
-   从主仓迁移而来。注入 DOM/CSS，启动渲染循环与投影层。
-   halo 显示由插件加载 + localStorage.webui_halo 控制。 */
-import('/addons/halo-proj/index.js').catch(function (e) {
-  console.warn('[addons] halo-proj 未加载（不影响主应用）:', e);
-});
+/* ── halo-proj addon 由 protocol-draft 面板加载 ──────────────
+   enabled_by_default: true，登录后自动 activate。
+   开关在面板里控制，直接驱动 halo 显隐。 */
