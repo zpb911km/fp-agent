@@ -252,12 +252,15 @@ class EventBridge(Plugin):
     async def _on_tool_result(self, ctx: HookContext, **kwargs: Any) -> None:
         # result 由上游 _result_gate 统一截到 5000（ON_TOOL_RESULT hook payload 上限）后广播；
         # 这里不再做展示级二次截断，前端 tool 卡片完整渲染所获内容（不再出现 "..."）。
+        # is_error：工具行失败态的唯一来源（异常 / 守卫拦截）。前端据此标 ❌/失败，
+        # 不再依赖 io.error —— 那会把工具级失败升级成会话级错误并终结整轮。
         result = kwargs.get("result", "")
         await self._emit(
             "tool_result",
             name=kwargs.get("tool_name", ""),
             result=result,
             tool_call_id=kwargs.get("tool_call_id", ""),
+            is_error=bool(kwargs.get("is_error", False)),
         )
 
     async def _on_error(self, ctx: HookContext, **kwargs: Any) -> None:

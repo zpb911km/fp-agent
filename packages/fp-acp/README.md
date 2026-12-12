@@ -147,7 +147,8 @@ ACPIO 的实现在 io 方法直发路径上。
   上下文长度），`size` = fp 自己的 `MAX_CONTEXT_TOKENS`（压缩阈值，比模型窗口小是常态）。累计用量
   （`TokenTracker`）不能拿来当这个分母，会越用越离谱；turn 外的隐性调用（摘要/标题/subagent）不计数。
 - **`notice`**：门控于 `clientCapabilities.session.notices`（**必须是对象**）；未声明时不发，
-  回落成一条 agent message（规范允许的等价表达）。
+  回落成一条 agent message（规范允许的等价表达）。core 的 io.info/hint/error/item 映射进
+  notice 通道（与正文缓冲分离，提示信息不再覆盖 LLM 回复）。
 - **上下文改写与标题通知**：客户端在 `initialize` 声明 `clientCapabilities.session.compaction`
   （**必须是对象**，`true`/字符串等噪声一律视为未声明）时，`/compact` 会推
   `compaction_update`（`in_progress` → `completed`|`failed`|`cancelled`，开态与终态**同

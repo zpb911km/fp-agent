@@ -402,6 +402,7 @@ class ACPIO(IOChannel):
         elicit: Callable[[str, list[str], str], Awaitable[dict[str, Any]]] | None = None,
         send_thought: Callable[[str, str], None] | None = None,
         send_server_tool: Callable[[str, dict[str, Any]], None] | None = None,
+        send_notice: Callable[[str, str], None] | None = None,
     ):
         """
         Args:
@@ -418,6 +419,12 @@ class ACPIO(IOChannel):
                           接收 (kind, payload)，kind ∈ {"call", "result"}；
                           由 ACPServer 发 tool_call / tool_call_update。
                           缺省时服务端工具展示退化为 info 文本。
+            send_notice: 可选：诊断/提示类输出（info/hint/error/item）的推送回调，
+                          接收 (severity, text)。存在时**不进正文缓冲**——正文缓冲只装
+                          模型说的话，flush_text() 的结果会被当作本轮回复推给客户端，
+                          诊断文本混进去会顶掉 response.content，用户就看不见真正的
+                          回复了（历史缺陷）。缺省时退化为 _notes 累积，由
+                          flush_notes() 取出后单独发送。
         """
         self._buffer: list[str] = []
         self._send_chunk: Callable[[str], None] | None = send_chunk
@@ -425,6 +432,12 @@ class ACPIO(IOChannel):
         self._char_count = 0
         # ── 服务端工具通知（ACP 原生 tool_call 卡片）──
         self._send_server_tool = send_server_tool
+        # ── 诊断/提示通道（与正文缓冲严格分离）──
+        # 为什么分离：_buffer 是「模型说的话」，flush_text() 的返回值会被当作本轮
+        # 回复推送；一旦 info/error 混入，客户端收到的「回复」就是那句提示，
+        # response.content 被顶掉 —— 表现为工具跑完却看不见模型的回答。
+        self._send_notice = send_notice
+        self._notes: list[tuple[str, str]] = []
         # call → result 配对 id（服务端工具按序执行，单槽即准确）
         self._server_tool_id: str | None = None
         # ── 思考流（独立缓冲 + 独立 messageId）──
@@ -563,19 +576,38 @@ class ACPIO(IOChannel):
         return ""
 
     def say(self, text: str):
+        # say 是「模型/命令要说的话」——唯一允许进正文缓冲的非流式通道
         self._accumulate(text)
+
+    # ── 诊断/提示类：一律不进正文缓冲（理由见 __init__）──
+    def _notice(self, severity: str, text: str) -> None:
+        if not text:
+            return
+        if self._send_notice is not None:
+            self._send_notice(severity, str(text))
+            return
+        self._notes.append((severity, str(text)))
 
     def info(self, text: str):
-        self._accumulate(text)
+        self._notice("info", text)
 
     def hint(self, text: str):
-        self._accumulate(text)
+        self._notice("info", text)
 
     def error(self, text: str):
-        self._accumulate(text)
+        self._notice("error", text)
 
     def item(self, text: str):
-        self._accumulate(text)
+        self._notice("info", text)
+
+    def flush_notes(self) -> list[tuple[str, str]]:
+        """取出尚未发出的诊断条目（仅无 send_notice 通道时才有内容）。
+
+        调用方须在 flush_text() **之前**取，并把它们走独立通知发送，
+        确保正文缓冲里只剩模型正文。
+        """
+        notes, self._notes = self._notes, []
+        return notes
 
     # ── 服务端工具展示（ACP 原生 tool_call 卡片） ──────────────
     #
@@ -1463,11 +1495,14 @@ class ACPServer:
         try:
             self._active = st
             response = await portal.run.continue_(io=acp_io)
+            self._flush_notes(acp_io, sid)
             buf = acp_io.flush_text()
             reply_text = response.content or ""
             if buf.strip():
                 self._send_message_notification(buf, session_id=sid)
-            elif reply_text:
+            # 安全网：正文缓冲非空时也不得吞掉 response.content（历史上诊断文本
+            # 混进 buf 会把它顶掉，见 ACPIO.__init__ 的通道分离注释）。
+            if reply_text.strip() and reply_text.strip() not in buf:
                 self._send_message_notification(reply_text, session_id=sid)
             if pending_req is not None:
                 # 为 exec 前挂起的 session/prompt 补发 result，解除客户端等待
@@ -2484,6 +2519,7 @@ class ACPServer:
             # 清理中断标记，确保下次 prompt 正常工作
             portal.run.reset_cancelled()
             # 取消后仍然 flush 缓冲区，确保用户看到已生成的内容
+            self._flush_notes(acp_io, sid)
             buf = acp_io.flush_text()
             if buf.strip():
                 self._send_message_notification(buf, session_id=sid)
@@ -2498,15 +2534,16 @@ class ACPServer:
                 turn.cancel()
 
         # ── 处理剩余文本（流式推送后缓冲区可能已空） ──
-        # 设计原则：io 负责展示，return 负责状态传递
-        # - IO 通道有内容（命令场景）→ 由 IO 负责展示，不重复推 response.content
-        # - IO 通道无内容（对话/工具场景）→ fallback 到 response.content
+        # 通道分工（2026-12 修）：正文缓冲只装模型正文；诊断/提示已由 send_notice
+        # 实时发走，不会再来抢「本轮回复」的位置。
+        self._flush_notes(acp_io, sid)
         buf = acp_io.flush_text()
         reply_text = response.content or ""
 
         if buf.strip():
             self._send_message_notification(buf, session_id=sid)
-        elif reply_text:
+        # 安全网：buf 非空也要保住 response.content（二者不同则补发，不是覆盖）。
+        if reply_text.strip() and reply_text.strip() not in buf:
             self._send_message_notification(reply_text, session_id=sid)
 
         # plan 条目必须走完生命周期，不能只发开始态
@@ -2759,7 +2796,9 @@ class ACPServer:
             },
         )
 
-    def _send_notice(self, severity: str, title: str, description: str | None = None) -> None:
+    def _send_notice(
+        self, severity: str, title: str, description: str | None = None, session_id: str | None = None
+    ) -> None:
         """推送 notice（结构化告警，客户端可显示在通知区而不是正文流）。
 
         门控：客户端未声明 `clientCapabilities.session.notices` 时 **MUST NOT** 发
@@ -2772,7 +2811,7 @@ class ACPServer:
         params = {"severity": severity, "title": title}
         if description:
             params["description"] = description
-        sid = self._turn_sid()
+        sid = session_id or self._turn_sid()
         if self._client_notices:
             self._send_notification(
                 "session/update",
@@ -2782,6 +2821,16 @@ class ACPServer:
         icon = {"info": "ℹ️", "warning": "⚠️", "error": "❌"}.get(severity, "ℹ️")
         text = f"{icon} {title}" + (f"：{description}" if description else "")
         self._send_message_notification(text, session_id=sid)
+
+    def _flush_notes(self, acp_io: ACPIO, sid: str | None) -> None:
+        """把诊断缓冲的残留走独立通知发出（须在 flush_text() 之前调用）。
+
+        正常路径下 ACPIO 持有 send_notice，诊断已在产生时实时发走，这里为空操作；
+        只有无 notice 通道的构造（旧代码/测试）才会留下条目 —— 兜住不丢。
+        """
+        for severity, text in acp_io.flush_notes():
+            head, _, rest = str(text).partition("\n")
+            self._send_notice(severity, head, rest or None, session_id=sid)
 
     def _usage_update(self, prompt_tokens: int, session_id: str | None = None) -> None:
         """推送 usage_update：`used` = 本轮上下文占用，`size` = fp 的上下文预算。
@@ -2824,8 +2873,19 @@ class ACPServer:
         def send_server_tool(kind: str, payload: dict[str, Any]) -> None:
             self._send_server_tool_update(sid, kind, payload)
 
+        def send_notice(severity: str, text: str) -> None:
+            # 诊断/提示走 notice：客户端声明则进通知区，否则降级为**独立 messageId**
+            # 的正文块 —— 关键是绝不复用正文 messageId，否则提示会混进同一条回复。
+            head, _, rest = text.partition("\n")
+            self._send_notice(severity, head, rest or None, session_id=sid)
+
         if not self._client_elicitation.get("form"):
-            return ACPIO(send_chunk=send, send_thought=send_thought, send_server_tool=send_server_tool)
+            return ACPIO(
+                send_chunk=send,
+                send_thought=send_thought,
+                send_server_tool=send_server_tool,
+                send_notice=send_notice,
+            )
 
         async def _elicit(prompt: str, options: list[str], suggest: str) -> dict[str, Any]:
             return await self._elicit_form(sid, prompt, options, suggest)
@@ -2835,6 +2895,7 @@ class ACPServer:
             elicit=_elicit,
             send_thought=send_thought,
             send_server_tool=send_server_tool,
+            send_notice=send_notice,
         )
 
     async def _shutdown_agent(self) -> None:

@@ -361,7 +361,15 @@ class TestParallelToolExecution:
 
         agent.lifecycle.register(LifecycleHook.ON_TOOL_SELECT, empty_tools, name="test_empty")
 
+        warns: list[str] = []
+        infos: list[str] = []
+        agent.io.warning = lambda text: warns.append(text)  # type: ignore[method-assign]
+        agent.io.info = lambda text: infos.append(text)  # type: ignore[method-assign]
         resp = await agent.process("test empty")
+        # 被过滤的工具从未 emit tool_call，没有工具行承载这条提示 → 必须走
+        # warning（系统消息通道）；走 info 会冒充助手气泡并顶掉真正的回复。
+        assert any("插件过滤了工具" in w for w in warns)
+        assert not any("插件过滤了工具" in i for i in infos)
         # 全部被过滤 → 无工具消息，第二次 LLM 调用返回 "全部完成"
         assert resp is not None
 

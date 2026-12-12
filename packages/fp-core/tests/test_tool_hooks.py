@@ -212,6 +212,9 @@ async def test_rejected_path_keeps_result_gate(tmp_path, monkeypatch):
 
     agent.lifecycle.register(LifecycleHook.ON_TOOL_CALL, blocker, name="test_rejector")
 
+    infos: list[str] = []
+    monkeypatch.setattr(agent.io, "info", lambda text: infos.append(text))
+
     await agent.process("go")
 
     rejected = rec.of(LifecycleHook.ON_TOOL_REJECTED)
@@ -226,6 +229,11 @@ async def test_rejected_path_keeps_result_gate(tmp_path, monkeypatch):
     tool_msgs = [m for m in agent._conv.messages if m["role"] == "tool"]
     assert len(tool_msgs) == 2
     assert "拒绝" in tool_msgs[1]["content"]
+
+    # 拒绝信息**只**走 tool 通道：前端按 tool_result(tool_call_id) 更新工具行即可见，
+    # 不得再发 io.info —— 前端把 info 渲染成 addAssistantMessage（助手气泡），
+    # 会多出一张空正文的假助手卡（2026-12 修复）。
+    assert not any("插件拒绝" in t for t in infos)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -312,8 +320,17 @@ async def test_error_propagated_and_ctx_append(tmp_path, monkeypatch):
         executor=lambda params: (_ for _ in ()).throw(RuntimeError("I always fail")),
     )
     mk = make_agent(tmp_path, monkeypatch, reg)
-    agent, rec = mk(LifecycleHook.ON_TOOL_ERROR_PROPAGATED, LifecycleHook.ON_CTX_APPEND)
+    agent, rec = mk(
+        LifecycleHook.ON_TOOL_ERROR_PROPAGATED,
+        LifecycleHook.ON_CTX_APPEND,
+        LifecycleHook.ON_TOOL_RESULT,
+    )
     agent._llm.chat = single_call_llm([call("c1", "always_fail"), call("c2", "t1")])
+
+    # 工具级失败不得走会话级错误通道：io.error → 前端 on('error') 会
+    # setProcessing(false) + endStreamTurn，把本轮回复腰斩（2026-12 修复）
+    errors: list[str] = []
+    monkeypatch.setattr(agent.io, "error", lambda text: errors.append(text))
 
     await agent.process("go")
 
@@ -323,13 +340,23 @@ async def test_error_propagated_and_ctx_append(tmp_path, monkeypatch):
     assert prop[0]["data"]["tool_name"] == "always_fail"
     assert "I always fail" in prop[0]["data"]["error"]
 
+    # 失败事实走 RESULT 门 → tool_result 事件带 is_error=True（前端工具行失败态唯一来源）
+    failed_gates = [
+        e
+        for e in rec.of(LifecycleHook.ON_TOOL_RESULT)
+        if e["data"]["tool_name"] == "always_fail" and e["data"]["is_error"]
+    ]
+    assert len(failed_gates) == 1, "异常路径必须过 RESULT 门并标记 is_error=True"
+
     # #42 每条 tool 消息入库后触发 op=tool，且 ctx-after 含该消息
     tool_appends = [e for e in rec.of(LifecycleHook.ON_CTX_APPEND) if e["data"]["op"] == "tool"]
     assert len(tool_appends) == 2, f"应 2 条 tool append，实为 {len(tool_appends)}"
     for e in tool_appends:
         assert e["data"]["message"]["role"] == "tool"
         assert e["data"]["messages"][-1] is e["data"]["message"], "ctx-after 末尾应为刚入库的消息"
-    assert "❌" in tool_appends[0]["data"]["message"]["content"]
+    # 文案不带 ❌ 装饰：图标属展示层，由前端按 is_error 渲染（历史上靠前缀判定）
+    assert tool_appends[0]["data"]["message"]["content"].startswith("工具执行失败 (always_fail)")
+    assert errors == [], f"工具级失败不得发 io.error，实际发出: {errors}"
 
 
 # ═══════════════════════════════════════════════════════════════

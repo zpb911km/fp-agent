@@ -72,7 +72,7 @@ async def test_on_ctx_repair_only_when_repaired(make_agent, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_on_early_exit_when_plugin_cancels_llm(make_agent):
+async def test_on_early_exit_when_plugin_cancels_llm(make_agent, monkeypatch):
     agent, rec = make_agent(LifecycleHook.ON_EARLY_EXIT, LifecycleHook.ON_AFTER_LLM_CALL)
 
     def cancel_llm(ctx, **kwargs):
@@ -80,8 +80,18 @@ async def test_on_early_exit_when_plugin_cancels_llm(make_agent):
         ctx.data["cancel_reason"] = "nope"
 
     agent.lifecycle.register(LifecycleHook.ON_BEFORE_LLM_CALL, cancel_llm, name="cancel_llm")
+
+    warned: list[str] = []
+    infos: list[str] = []
+    monkeypatch.setattr(agent.io, "warning", lambda text: warned.append(text))
+    monkeypatch.setattr(agent.io, "info", lambda text: infos.append(text))
+
     resp = await agent.process("hello")
-    assert resp.content == "nope"
+    # 插件取消**不是模型产出**：正文必须为空，否则插件文案会冒充 assistant 消息写进 transcript
+    assert resp.content == ""
+    # 原因改走 warning → 前端 addSystemMessage（系统消息通道），不得走 info（助手气泡）
+    assert any("nope" in t for t in warned)
+    assert not any("nope" in t for t in infos)
     assert rec.names() == ["ON_EARLY_EXIT"]
     assert rec.of(LifecycleHook.ON_EARLY_EXIT)[0]["data"]["stage"] == "before_llm_call"
 

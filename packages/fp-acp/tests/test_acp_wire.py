@@ -1500,6 +1500,39 @@ async def test_thought_dropped_without_callback():
     assert acp_io.flush_text() == ""
 
 
+# ── 通道分离：诊断/提示不得混进正文（否则会顶掉 response.content）──
+def test_diagnostics_go_to_notice_not_body():
+    """info/error 走 notice 通道，正文缓冲只留模型正文。
+
+    回归自历史缺陷：info() 原与 say() 共用 _buffer，flush_text() 的返回值被当作
+    本轮回复推送 —— 工具提示一出现就把真正的回复顶掉，用户看不见回答。
+    """
+    chunks: list[str] = []
+    notices: list[tuple[str, str]] = []
+    acp_io = srv_mod.ACPIO(
+        send_chunk=chunks.append,
+        send_notice=lambda sev, txt: notices.append((sev, txt)),
+    )
+    acp_io.info("🔧 插件过滤了工具: foo")
+    acp_io.error("boom")
+    acp_io.say("真正的回复")
+
+    assert acp_io.flush_text() == "真正的回复"
+    assert notices == [("info", "🔧 插件过滤了工具: foo"), ("error", "boom")]
+    assert chunks == []
+    assert acp_io.flush_notes() == []
+
+
+def test_diagnostics_degrade_to_notes_without_callback():
+    """无 send_notice（旧构造/测试）→ 落 _notes 待 flush，正文缓冲仍干净。"""
+    acp_io = srv_mod.ACPIO(send_chunk=None)
+    acp_io.info("提示")
+    acp_io.hint("h")
+    acp_io.item("i")
+    assert acp_io.flush_text() == ""
+    assert acp_io.flush_notes() == [("info", "提示"), ("info", "h"), ("info", "i")]
+
+
 # ── configOptions：Zed 里选模型的唯一通道 ─────────────────────
 #
 # SessionConfigOption(select) = {id, name, description?, category?, type:"select",

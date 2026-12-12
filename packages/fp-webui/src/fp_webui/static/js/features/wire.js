@@ -241,7 +241,10 @@ on('tool_call', function (data) {
 
 on('tool_result', function (data) {
 
-  addToolResult(data.name, data.result, false, data.tool_call_id);
+  // is_error 由后端 _result_gate 判定（工具异常 / 守卫拦截）——工具行自己
+  // 渲染失败态（❌ + failed 样式）。此前这里硬编码 false，于是工具失败在
+  // 行上永远显示"完成"，只能靠 io.error 弹出两条红框兜底（且会终结整轮）。
+  addToolResult(data.name, data.result, !!data.is_error, data.tool_call_id);
 });
 
 on('queued', function (data) {

@@ -762,13 +762,25 @@ class Agent:
 
         return result
 
-    async def _result_gate(self, tool_name: str, tool_call_id: str, result: str, latency_ms: float = 0.0) -> str:
+    async def _result_gate(
+        self,
+        tool_name: str,
+        tool_call_id: str,
+        result: str,
+        latency_ms: float = 0.0,
+        is_error: bool = False,
+    ) -> str:
         """RESULT 门（#35 ON_TOOL_RESULT + #39 ON_RESULT_MUTATED）
 
-        三条路径（插件拒绝 / 错误抑制 / 执行成功）统一走本门 — 修复缺陷①（抑制路径原绕门）。
+        四条路径（插件拒绝 / 错误抑制 / 执行异常 / 执行成功）统一走本门 —
+        修复缺陷①（抑制路径原绕门）、缺陷②（异常路径原绕门，只能靠 io.error
+        兜底展示，把工具级失败当成会话级错误，前端 on('error') 会终结整轮）。
 
         Args:
             latency_ms: 该工具实际执行耗时；插件拒绝路径无执行，保持 0.0。
+            is_error: 本次结果是否代表失败（异常 / 被守卫拦截）。
+                随 ON_TOOL_RESULT 透传给前端，让**工具行自己**渲染失败态；
+                禁止为此另发 io.error —— 一个事实只走一个通道。
         """
         ctx = await self.lifecycle.emit(
             LifecycleHook.ON_TOOL_RESULT,
@@ -776,10 +788,12 @@ class Agent:
             result=result[:5000],
             tool_call_id=tool_call_id,
             latency_ms=latency_ms,
+            is_error=is_error,
         )
         blocked = bool(ctx.data.get("blocked"))
         if blocked:
-            self.io.warning(f"🔧 工具 {tool_name} 的结果被插件过滤")
+            # 不在此另发 warning：工具行已渲染 block_reason（一个事实一个通道）。
+            # 插件干预的审计价值由 ON_RESULT_MUTATED / ON_TOOL_SUPPRESSED 事件留存。
             result = ctx.data.get("block_reason", "结果被插件过滤")
         modified_result = ctx.data.get("modified_result")
         has_modified = modified_result is not None
@@ -836,7 +850,10 @@ class Agent:
         # 插件拒绝
         if ctx.data.get("cancelled"):
             reason = ctx.data.get("cancel_reason", "工具被插件拒绝")
-            self.io.info(f"🔧 插件拒绝工具 {tool_name}: {reason}")
+            # 拒绝理由**只**走 tool 通道：_result_gate → ON_TOOL_RESULT → EventBridge
+            # 发 tool_result(tool_call_id) → 前端按 id 更新工具行，用户已能看到原因。
+            # 此处禁止再发 io.info —— 前端把 info 渲染成 addAssistantMessage（助手气泡），
+            # 会多出一张空正文的假助手卡（2026-12 修复）。
             # ── #33 拒绝生效（post）→ 仍过 RESULT 门（保持行为一致） ──
             await self.lifecycle.emit(
                 LifecycleHook.ON_TOOL_REJECTED,
@@ -844,7 +861,7 @@ class Agent:
                 tool_call_id=tc["id"],
                 reason=reason,
             )
-            result = await self._result_gate(tool_name, tc["id"], f"被插件拒绝: {reason}")
+            result = await self._result_gate(tool_name, tc["id"], f"被插件拒绝: {reason}", is_error=True)
             return (tc["id"], result)
 
         # 插件修改参数
@@ -869,7 +886,9 @@ class Agent:
         except Exception as e:
             _tool_latency_ms = (time.perf_counter() - _tool_t0) * 1000.0
             # 工具异常 → 通知插件，看是否可抑制
-            self.io.error(f"工具 {tool_name} 执行错误: {e}")
+            # 此处**禁止** io.error：工具级失败不是会话级错误（前端 on('error')
+            # 会 setProcessing(false) + 终结整轮），且下方异常路径统一过 RESULT 门
+            # 由工具行承载（2026-12 修复：同一异常曾被展示三次、终结整轮两次）。
             ctx = await self.lifecycle.emit(
                 LifecycleHook.ON_TOOL_ERROR,
                 tool_name=tool_name,
@@ -879,7 +898,7 @@ class Agent:
             )
             if ctx.data.get("suppressed"):
                 reason = ctx.data.get("suppress_reason", "插件已抑制错误")
-                self.io.warning(f"  ⚠️ 错误已被插件抑制: {reason}")
+                # 不另发 warning：抑制后的 result 已过 RESULT 门，工具行自带原因文案。
                 # ── #37 抑制生效（post）— 修复缺陷①：抑制结果同样过 RESULT 门 ──
                 await self.lifecycle.emit(
                     LifecycleHook.ON_TOOL_SUPPRESSED,
@@ -1147,7 +1166,10 @@ class Agent:
                     source="filter",
                     messages=self._conv.messages,
                 )
-                return Response(content=ctx.data.get("block_reason", "消息被插件过滤"))
+                # 同上：#9 拦截同理——原因不是模型产出，不得占用 assistant 正文
+                # （否则插件文案落进 transcript，冒充模型说话）。走 warning → 系统消息通道。
+                self.io.warning(f"⏹️ 消息被插件拦截: {ctx.data.get('block_reason', '消息被插件过滤')}")
+                return Response(content="")
             filtered_input = ctx.data.get("filtered_content", user_input)
 
             # ── 生命周期：消息已接收（提交前最终裁定，插件可修改/拦截） ──
@@ -1165,7 +1187,9 @@ class Agent:
                     source="received",
                     messages=self._conv.messages,
                 )
-                return Response(content=ctx.data.get("block_reason", "消息被插件拦截"))
+                # 同 #9(filter)：原因走系统消息通道，正文留空
+                self.io.warning(f"⏹️ 消息被插件拦截: {ctx.data.get('block_reason', '消息被插件拦截')}")
+                return Response(content="")
             filtered_input = ctx.data.get("modified_content", filtered_input)
 
             # ── 添加用户消息 + post 观察（journal 的 ctx-after 行） ──
@@ -1260,7 +1284,11 @@ class Agent:
                     reason=ctx.data.get("cancel_reason", "插件取消"),
                     stage="before_llm_call",
                 )
-                return Response(content=ctx.data.get("cancel_reason", "已取消"))
+                # 插件取消**不是模型产出**：正文必须留空，否则插件文案会被当作一条
+                # assistant 消息写进 transcript（污染上下文 + 冒充模型说话）。
+                # 原因改走 warning → 前端 addSystemMessage（系统消息通道）。
+                self.io.warning(f"⏹️ 本轮 LLM 调用被插件取消: {ctx.data.get('cancel_reason', '插件取消')}")
+                return Response(content="")
 
             # 插件改写：整体替换并**写回 _conv**（唯一事实源）。
             # 落盘由轮末 to_serializable() / shutdown 自动完成，不单独触发——
@@ -1519,7 +1547,9 @@ class Agent:
                         tc["function"]["name"] for tc in tool_calls if tc["function"]["name"] not in modified_tools
                     ]
                     if skipped:
-                        self.io.info(f"🔧 插件过滤了工具: {', '.join(skipped)}")
+                        # 被过滤的工具从未 emit tool_call，没有工具行承载这条信息，
+                        # 系统消息通道是唯一出口（不能走 info=助手气泡）。
+                        self.io.warning(f"🔧 插件过滤了工具: {', '.join(skipped)}")
                     tool_calls = [tc for tc in tool_calls if tc["function"]["name"] in modified_tools]
 
                 # ═══════════════════════════════════════════════════════════
@@ -1564,10 +1594,18 @@ class Agent:
                         tool_interrupted = True
                         break
                     elif isinstance(result_or_exc, Exception):
-                        # 工具异常（未被插件抑制）→ 记录错误，不中断其他工具
-                        err_msg = f"❌ 工具执行失败 ({tc['function']['name']}): {result_or_exc}"
-                        self.io.error(err_msg)
-                        await self._append_tool_message(tc["id"], err_msg)
+                        # 工具异常（未被插件抑制）→ 不中断其他工具、不终结本轮。
+                        # 错误**只**走 tool 通道：工具行（tool_result 事件带
+                        # is_error=True）承载给前端，CLI 走 io.tool_result 直显
+                        # （webui 的 WebSocketIO.tool_result 无 tool_call_id，前端自行跳过）。
+                        # 禁止 io.error —— 那是会话级错误通道，前端 on('error') 会
+                        # setProcessing(false) + endStreamTurn，把本轮回复腰斩。
+                        _err_tool = tc["function"]["name"]
+                        err_msg = f"工具执行失败 ({_err_tool}): {result_or_exc}"
+                        if not _silent:
+                            self.io.tool_result(err_msg)
+                        err_result = await self._result_gate(_err_tool, tc["id"], err_msg, is_error=True)
+                        await self._append_tool_message(tc["id"], err_result)
                     else:
                         assert isinstance(result_or_exc, tuple), f"预期 tuple，实际 {type(result_or_exc)}"
                         tid, result = result_or_exc

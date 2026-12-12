@@ -80,7 +80,7 @@ v2 目前是 Draft，客户端请求 v2 时按协商规则回退到 v1（客户�
 | `session/resume` | 只挂不重放（客户端手里已有历史），响应同样带 `configOptions`；能力位 `sessionCapabilities.resume` |
 | `session/delete` | 删会话并连带删除磁盘历史（与 `session/close` 的区别）；能力位 `sessionCapabilities.delete`；未知 sid 幂等 |
 | `usage_update` | 一轮结束时发一次：`used` = **最近一次** LLM 调用的 `prompt_tokens`（真实上下文长度，不是累计用量），`size` = `MAX_CONTEXT_TOKENS`（fp 自己的压缩阈值，比模型窗口小是常态）。一轮里多次工具循环只报最后一次；turn 外的隐性调用（摘要/标题/subagent）不计数 |
-| `notice` | 门控于 `clientCapabilities.session.notices`（**必须是对象**才算出声明）；未声明时 MUST NOT 发，回落为一条 agent message（规范允许的等价表达） |
+| `notice` | 门控于 `clientCapabilities.session.notices`（**必须是对象**才算出声明）；未声明时 MUST NOT 发，回落为一条 agent message（规范允许的等价表达）。core 的 io.info/hint/error/item 统一映射进 notice 通道（与正文缓冲分离，提示信息不再覆盖 LLM 回复） |
 
 **未实现（已知缺口）**：
 

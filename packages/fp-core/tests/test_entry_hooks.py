@@ -307,9 +307,14 @@ async def test_message_blocked_at_filter(make_agent):
         ctx.data["block_reason"] = "filter 拒了"
 
     agent.lifecycle.register(LifecycleHook.ON_MESSAGE_FILTER, blocker, name="blk")
+    warns: list[str] = []
+    agent.io.warning = lambda text: warns.append(text)  # type: ignore[method-assign]
     resp = await agent.process("hi")
 
-    assert resp.content == "filter 拒了"
+    # 拦截原因不是模型产出：正文必须留空（否则冒充模型写进 transcript），
+    # 原因改走 warning → 前端系统消息通道（不能走 info=助手气泡）。
+    assert resp.content == ""
+    assert any("filter 拒了" in w for w in warns)
     blk = rec.of(LifecycleHook.ON_MESSAGE_BLOCKED)[0]["data"]
     assert blk["source"] == "filter"
     assert blk["content"] == "hi"
@@ -331,9 +336,13 @@ async def test_message_blocked_at_received(make_agent):
         ctx.data["block_reason"] = "received 拒了"
 
     agent.lifecycle.register(LifecycleHook.ON_MESSAGE_RECEIVED, blocker, name="blk")
+    warns: list[str] = []
+    agent.io.warning = lambda text: warns.append(text)  # type: ignore[method-assign]
     resp = await agent.process("hi")
 
-    assert resp.content == "received 拒了"
+    # 同 filter：正文留空，原因走 warning 通道
+    assert resp.content == ""
+    assert any("received 拒了" in w for w in warns)
     blk = rec.of(LifecycleHook.ON_MESSAGE_BLOCKED)[0]["data"]
     assert blk["source"] == "received"
     assert blk["content"] == "hi"

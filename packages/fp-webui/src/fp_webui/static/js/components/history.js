@@ -197,17 +197,25 @@ export function renderHistoryMessages(sid, messages, opts) {
 
       var row = document.createElement('div');
       row.className = 'tool-row collapsed';
-      row.dataset.toolState = 'completed';
+      // 失败/拦截态复原：transcript 里没有 is_error 字段（那是事件层字段），
+      // 靠内容前缀判定 —— 与 core 的文案契约一致：
+      //   异常 → "工具执行失败 (<name>): …"；守卫拦截 → "被插件拒绝: …"。
+      // 不判定的话，刷新历史后失败的工具行会全部显示 "✅ 完成"，与实时渲染不一致。
+      var _histIsError =
+        typeof msg.content === 'string' &&
+        (msg.content.indexOf('工具执行失败 (') === 0 || msg.content.indexOf('被插件拒绝:') === 0);
+      row.dataset.toolState = _histIsError ? 'failed' : 'completed';
       row.dataset.toolName = toolName;
       row.onclick = toggleToolRow;
 
       row.innerHTML =
         '<div class="tool-row-head">' +
           '<span class="tool-row-icon">▸</span>' +
-          '<span class="tool-state-icon">✅</span>' +
+          '<span class="tool-state-icon">' + (_histIsError ? '❌' : '✅') + '</span>' +
           '<strong class="tool-row-name">🛠️ ' + escapeHtml(toolName) + '</strong>' +
           '<span class="tool-row-args-preview">' + escapeHtml(argsPreview) + '</span>' +
-          '<span class="tool-row-status" data-state="completed">完成' +
+          '<span class="tool-row-status" data-state="' + (_histIsError ? 'failed' : 'completed') + '">' +
+            (_histIsError ? '失败' : '完成') +
             (msg.index ? ' · #' + msg.index : '') + '</span>' +
         '</div>' +
         '<div class="tool-row-body">' +

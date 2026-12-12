@@ -758,7 +758,7 @@ ws://host:port/ws/chat?token=your_token
 | `llm_end` | `content`, `has_tool_calls`, `tool_names` | LLM 返回结果（流式已渲染正文时前端跳过重复渲染） |
 | `tool_select` | `tools: string[]` | Agent 选择要调用的工具（前端只确保宿主卡片存在，不单独渲染卡片） |
 | `tool_call` | `name`, `args` | 工具开始执行——前端建紧凑工具行并展开显示参数 |
-| `tool_result` | `name`, `result` | 工具执行完成——前端自动折叠工具行为单行，结果追加在参数下方 |
+| `tool_result` | `name`, `result`, `is_error` | 工具执行完成——前端自动折叠工具行为单行，结果追加在参数下方；`is_error` 为真时该行红色失败态（守卫拒绝/执行异常均带此标记） |
 | `response` | `content` | Agent 生成最终回复 |
 | `error` | `error` | 发生错误 |
 | `done` | `session_id`, `final_content`, `from_command?` | 一次请求处理完毕；`from_command` 标记命令轮（如 `/history`），前端据此渲染为 ephemeral——不占回溯索引、无徽章无按钮，修掉命令挤占序号致回溯错位的问题 |
