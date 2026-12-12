@@ -165,7 +165,6 @@ fp-webui
 | 按钮 | 功能 |
 |------|------|
 | ☰ **侧栏** | 展开 / 折叠左侧边栏（窄屏下退化为会话抽屉）。位置在最左，贴 sidebar 上缘，折叠后正对展开位置 |
-| ✨/💤 **光环** | 开关光环投影装饰（默认关闭以省 GPU，状态存 `localStorage.webui_halo`），见 3.5 |
 | ☀️/🌙 **主题** | 切换深色 / 浅色主题（状态存 `localStorage.webui_theme`） |
 
 ### 3.3 工具调用
@@ -248,15 +247,18 @@ fp-webui
 - **0 长度会话不出现**：正文没有任何消息行的会话（「新建即弃」的占位、
   空跑的子任务）被后端过滤，列表里只看得到有内容的会话与当前会话
 
-### 3.5 光环与投影（可选装饰）
+### 3.5 光环与投影（halo-proj addon）
 
-界面右下侧的「迭代器光环」是纯装饰层，`aria-hidden`，不影响任何交互与数据。
+「迭代器光环」是纯装饰层，`aria-hidden`，不影响任何交互与数据。
 **光环本体不可见**（`#halo-bg` 为 `opacity:0`），屏幕上看到的是它投在 UI
 表面上的影像 —— 详见下面的「投影」。
 
-- **默认关闭**：为省 GPU，首次进来不跑动画；点顶栏 ✨/💤 开启，选择存
-  `localStorage.webui_halo`（`on`/`off`）
-- **实现**：`static/halo.js` 用 Canvas 2D 逐帧绘制，移植自
+> **已迁移为 addon**：`halo.js` / `proj.js` 从主仓 `static/js/` 迁入
+> `addons/halo-proj/`，由 `main.js` 动态 import 加载。顶栏 ✨/💤 开关按钮
+> 已移除——halo 是否显示取决于插件是否加载 + `localStorage.webui_halo`
+> （`on`/`off`）。addon 的 `index.js` 负责注入 DOM/CSS 并读 localStorage 初始化。
+
+- **实现**：`halo.js` 用 Canvas 2D 逐帧绘制，移植自
   `tools/halo2139_sim.py`（Rain World `OracleGraphics.Halo` 的逐参数复现）——
   2 个主环 + 100 个独立呼吸的 MemoryBit + 20 条贝塞尔连线，`expand`/`push`/`white`
   三个受激发的全局量，固定 40Hz tick，渲染端在两 tick 间线性插值。
@@ -272,7 +274,7 @@ fp-webui
 - **高分屏**：CSS 只负责让 canvas 铺满 `#halo-bg`，backing store 的像素比
   由 `halo.js` 的 `resize()` 按 `devicePixelRatio`（上限 2）设置
 
-#### 投影（`static/proj.js`）
+#### 投影（`proj.js`）
 
 光环不直接显示，而是当作一台**位于无限远处的投影仪**，把影像按平行光投到
 深度不同的 DOM 表面上，合成到一个全屏 `#proj-layer`（`mix-blend-mode: screen`，
@@ -1068,7 +1070,7 @@ core 内置 `reload` 工具为两段式：先调用获得隔离测试告示与�
     ├── js/                # 全部 JS 整包（相对 import 同层不变）
     │   ├── main.js        # ESM 入口：import 图装配 + 内联事件属性全局挂载
     │   ├── app.js         # 装配层（~105 行）：handlers 注册 + 启动分支 + 对 main.js re-export
-    │   ├── ui.js          # barrel：聚合导出 components/ + 尾部副作用聚合 halo/proj
+    │   ├── ui.js          # barrel：聚合导出 components/
     │   ├── halo.js        # 光环（Canvas 2D 状态机仿真，见 3.5）
     │   ├── proj.js        # 光环投影（平行光投到各深度 UI 表面，见 3.5）
     │   ├── components/    # ui.js 拆出的 14 个组件模块（state/messages/stream/tools/…）

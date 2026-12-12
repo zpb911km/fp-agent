@@ -4,7 +4,7 @@
 // @ts-nocheck
 
 import { inputEl } from '../ui.js';
-import { applyTheme, applyHalo } from './appearance.js';
+import { applyTheme } from './appearance.js';
 import { connectWebSocket } from './ws.js';
 import { fetchToolMeta, toolCardCount } from '../core/toolmeta.js';
 import { LoadingState } from '../core/spinner.js';
@@ -20,10 +20,7 @@ export function initApp() {
   // 恢复主题偏好
   var saved = localStorage.getItem('webui_theme');
   if (saved === 'light') applyTheme(true);
-  // 恢复光环开关状态（同步按钮图标）
-  applyHalo((typeof window.isHaloEnabled === 'function')
-    ? window.isHaloEnabled()
-    : (localStorage.getItem('webui_halo') === 'on'));
+  // 光环开关已迁移至 halo-proj addon，由 addon 自行读 localStorage 初始化
   connectWebSocket();
   // 模型徽章改 5s 轮询（用户报「不实时」）：onopen 快照 / reload_done 只覆盖
   // 有事件的时刻，模型经别的路径变化时徽章会停在旧值 —— 见 healthpoll.js 文件头。

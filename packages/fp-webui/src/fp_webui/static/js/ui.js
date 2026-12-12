@@ -23,12 +23,6 @@ export * from './components/history.js';
 export * from './components/mermaidzoom.js';
 export * from './components/mermaid.js';
 
-/* ── 副作用组件：halo / proj ─────────────────────────────────
-   二者原是 index.html 的独立 <script>，模块化后曾由 main.js
-   直接 import。它们本质是渲染层组件（光环 IIFE / 投影），归入
-   ui 聚合面 —— main.js 顶层只面对 ui / app 两个入口。
-
-   必须放在全部 export* **之后**：halo 靠猴补丁依赖 components
-   先求值，此处顺序即原加载顺序 ui → halo → proj 的语义等价。 */
-import './halo.js';
-import './proj.js';
+/* ── halo / proj 已迁移至 addon（halo-proj）──────────────────
+   原为 ui 聚合面的副作用 import，现由 main.js 动态 import
+   /addons/halo-proj/index.js 加载。 */

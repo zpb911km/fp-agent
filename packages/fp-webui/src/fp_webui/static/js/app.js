@@ -24,7 +24,7 @@ import './features/wire.js';   // 副作用：27 个 on() 注册 + __fp_dispatch
 export { doLogin } from './features/auth.js';
 export { openSessions, closeSessions, onSessionsSearchInput, toggleSidebar, refreshSessions } from './features/sessions.js';
 export { newAgent, reloadAgent, clearSession } from './features/agent.js';
-export { toggleTheme, toggleHalo } from './features/appearance.js';
+export { toggleTheme } from './features/appearance.js';
 export { onFileInputChange } from './features/upload.js';
 export { sendMessage, handleKeyDown } from './features/compose.js';
 

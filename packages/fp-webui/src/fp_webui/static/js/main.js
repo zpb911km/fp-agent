@@ -7,8 +7,8 @@
    靠猴补丁依赖 ui 先执行。改为 module 后由 import 图显式表达，
    module 天然 defer，DOM 已解析的前提仍然成立。
 
-   halo.js / proj.js 是渲染层组件，已归入 ui.js 聚合（其尾部
-   副作用 import），本入口顶层只面对 ui / app 两个入口。
+   halo.js / proj.js 已迁移至 halo-proj addon，由本入口动态
+   import 加载。本入口顶层只面对 ui / app 两个入口。
 
    import 顺序 = 原加载顺序，保持语义等价。
    ═══════════════════════════════════════════════════════════ */
@@ -21,7 +21,7 @@ import { autoResize, handleInputFocus, closeSocket } from './ui.js';
 import { conn as wsConn } from './features/ws.js';
 import {
   doLogin, openSessions, closeSessions, newAgent, reloadAgent, clearSession,
-  toggleHalo, toggleTheme, onFileInputChange, handleKeyDown, sendMessage,
+  toggleTheme, onFileInputChange, handleKeyDown, sendMessage,
   onSessionsSearchInput, toggleSidebar, refreshSessions
 } from './app.js';
 
@@ -38,7 +38,7 @@ import {
      addEventListener 绑定，届时本块可整段删除。） */
 Object.assign(window, {
   doLogin, openSessions, closeSessions, newAgent, reloadAgent, clearSession,
-  toggleHalo, toggleTheme, onFileInputChange, handleKeyDown, sendMessage,
+  toggleTheme, onFileInputChange, handleKeyDown, sendMessage,
   onSessionsSearchInput, autoResize, handleInputFocus,
   toggleSidebar, refreshSessions
 });
@@ -53,8 +53,8 @@ import { initBuildHint } from './core/build.js';
 import { registerRenderer, registeredTools } from './core/renderers.js';
 import { store } from './core/store.js';
 
-/* 状态树接缝：halo.js（IIFE，经 import 图先于本文件求值）需读
-   store.sb 驱动光环双色；e2e 也经此断言状态树。与 __fp_dispatch 同模式。 */
+/* 状态树接缝：halo.js（经 addon 加载）需读 store.sb 驱动光环双色；
+   e2e 也经此断言状态树。与 __fp_dispatch 同模式。 */
 window.__fp_store = store;
 import { fetchToolMeta, toolCardCount, toolCardNames, isLoaded, getToolCard } from './core/toolmeta.js';
 
@@ -104,4 +104,11 @@ window.__fp_test = {
    失败只 warn：插件没装/没启动不能影响主应用。 */
 import('/addons/protocol-draft/index.js').catch(function (e) {
   console.warn('[addons] 引导插件未加载（不影响主应用）:', e);
+});
+
+/* ── halo-proj addon：光环背景 + 投影层 ──────────────────────
+   从主仓迁移而来。注入 DOM/CSS，启动渲染循环与投影层。
+   halo 显示由插件加载 + localStorage.webui_halo 控制。 */
+import('/addons/halo-proj/index.js').catch(function (e) {
+  console.warn('[addons] halo-proj 未加载（不影响主应用）:', e);
 });
