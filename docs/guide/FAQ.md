@@ -97,7 +97,7 @@ pkill -f cli.py
 
 ---
 
-## Q7: 会话文件损坏了，怎么修复？
+## Q6: 会话文件损坏了，怎么修复？
 
 **A：** 会话文件的格式是 JSONL（每行一个 JSON 对象）。修复步骤：
 
@@ -124,7 +124,7 @@ wc -l ~/.local/share/fp/sessions/s_260610_153022123456.jsonl
 
 ---
 
-## Q8: 提示文件不存在（FileNotFoundError）？
+## Q7: 提示文件不存在（FileNotFoundError）？
 
 **A：** 使用**绝对路径**可以避免大部分文件不存在的问题。
 
@@ -144,7 +144,7 @@ ls -lh /path/to/fp-agent/config.json
 
 ---
 
-## Q9: Tab 补全没有反应？
+## Q8: Tab 补全没有反应？
 
 **A：** 检查以下几点：
 
@@ -162,7 +162,7 @@ pip install textual
 
 ---
 
-## Q10: 如何迁移和备份数据？
+## Q9: 如何迁移和备份数据？
 
 **A：** 系统数据分布在以下三个位置，全部复制即可完成迁移：
 
@@ -188,7 +188,7 @@ echo "备份完成：$backup_dir"
 
 ---
 
-## Q11: 能在 Windows 上运行吗？需要什么额外配置？
+## Q10: 能在 Windows 上运行吗？需要什么额外配置？
 
 **A：** 可以。系统已内置跨平台支持，一套代码同时运行在 Linux / macOS / Windows。
 

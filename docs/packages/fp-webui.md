@@ -150,7 +150,7 @@ fp-webui --reload             # 开发用：uvicorn 热重载
   `POST /api/chat` 忙时 409；`/api/status` 的 `processing` 计入核心轮。`SessionRuntime.cancel_active()` 先打
   `portal.run.cancel(force=True)`（core 自己持有在跑轮 Task，能命中泵起的唤醒轮），再兜底 cancel 本地 task；
   命中的若是核心轮，本模块补发 `cancelled`（否则前端气泡一直转等一个永不到来的 `done`）。
-- **外观** — 深/浅主题（`localStorage.webui_theme`）、迭代器光环与投影装饰（`localStorage.webui_halo`，默认关闭省 GPU）。
+- **外观** — 深/浅主题（`localStorage.webui_theme`）、迭代器光环与投影装饰（已迁 halo-proj addon：面板开关控制，状态仍存 `localStorage.webui_halo`，默认关闭省 GPU）。
 - **前端无构建** — 纯 HTML + CSS + 原生 ESM，无打包步骤；静态引用 `?_t=` 由服务端按**子目录相对路径**取真实 mtime 改写，改完即生效。ESM 入口的版本串取**前端目录树整体状态**（不只是 `index.html` 自身 mtime），否则只改 `js/features/wire.js` 时入口戳不变、浏览器继续用旧模块图。
 - **前端过期可视化** — `core/build.js` 在启动与每次 WS 连上做双信号探测（有 `/api/build` 比 `build` 串，否则比入口 `?_t=`），确认过期才在状态栏亮 `🔄 前端已更新 · 点击刷新`；探测失败不报警，离线/旧后端不制造噪声。连接态与重载完成态**一律只由状态栏承载**，消息流不再挂「已重新连接 / 会话内容已重新同步 / Agent 重载完成」任何一条 🔄 横幅（同一时刻只说一遍；重拉期留白由 `LoadingState` 占位兜住），只保留动作回执「🔄 正在热重启（进程级）…」。
 - **静态资源强制重验证** — `/static/*` 一律回 `Cache-Control: no-cache`（配 ETag 走 304，代价近零）。只靠 `?_t=` 不够：前端是 ESM import 图，`import './features/x.js'` 的 URL 写死在模块里无法逐个打戳，而 `StaticFiles` 不发 `Cache-Control` 时浏览器按启发性新鲜期（≈`(now - Last-Modified)`×10%，文件越旧缓存越久）缓存——症状是「磁盘 `/static` 与接口全对，用户刷新后界面仍是旧行为」。契约由 `tests/test_static_cache.py` 钉死。
@@ -205,7 +205,7 @@ WebSocket `ws://host:port/ws/chat?token=<token>&seq=<int>&run_id=<str>`：
 | `FP_FILEHUB_DIR` | 覆盖文件中枢根目录，默认系统临时目录（Windows `%TEMP%`、POSIX `/tmp`）；子目录 `fp_inbox/`、`fp_outbox/` 启动时自动创建 |
 | `--host` / `--port` / `--expose` / `--reload` | 唯一的服务端参数来源（argparse，默认 `127.0.0.1:8765`） |
 | `~/.local/share/fp/tokens/.webui_token` | 启动 Token 文件（`get_data_dir()` 下；macOS/Windows 对应各自数据目录），删掉即重新生成 |
-| `localStorage.webui_theme` / `webui_halo` | 浏览器端主题与光环偏好 |
+| `localStorage.webui_theme` / `webui_halo` | 浏览器端主题与光环偏好（光环值由 halo-proj addon 写入） |
 | `FP_RELOAD_SID` / `FP_RELOAD_HANDOFF` | 热重启 handoff 内部变量，由进程自己设置，无需手工配置 |
 
 > 旧文档中的 `FP_WEBUI_HOST` / `FP_WEBUI_PORT` 一类环境变量**不存在**，请用命令行参数。

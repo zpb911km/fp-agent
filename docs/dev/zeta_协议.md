@@ -242,6 +242,10 @@ sequenceDiagram
 **核心统一：把「发现」和「传输」都做成插槽**——同机用文件 + 本地 socket，
 跨机用 rendezvous + 隧道，领域模型不感知差别。
 
+> ⚠️ **现状**：跨机两列（`RegistryBackend` / frp 隧道）是**设计中的插槽，实现已存档暂缓**——
+> 当前运行时恒走 `SharedDirBackend` + `DirTransport`（代码内 `TODO(n12)`/`TODO(n14)`）。
+> 详见 §11「未实现与待定」。
+
 | 插槽 | 同机 | 跨机 |
 |---|---|---|
 | 发现后端 | `SharedDirBackend`（`~/.local/share/fp/peers/`） | `RegistryBackend`（VPS 上的 rendezvous：HTTP PUT/GET 卡）或 `StaticConfigBackend`（配置写死邻居） |

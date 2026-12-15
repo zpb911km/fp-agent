@@ -4,7 +4,7 @@
 菜单/开关/样式全部在插件自己里。所以本文件分两层断言：
 
   n1 通道层（不依赖任何插件存在）：鉴权、扩展名白名单、路径穿越、ETag。
-  n2 菜单层（依赖装了引导插件 protocol-draft）：按钮挂在 #haloBtn 左侧、能开关插件。
+  n2 菜单层（依赖装了引导插件 protocol-draft）：按钮挂在 #themeBtn 左侧、能开关插件。
 
 n2 的插件来自本机真实数据目录——e2e 用隔离数据目录起服务，插件必然缺席，
 所以缺席时 skip 而不是假绿（与 fp-core/tests/test_subagent_asset.py 同一取舍）。
@@ -138,13 +138,13 @@ def manager_pkg(probe_pkg):
     shutil.rmtree(dst, ignore_errors=True)
 
 
-def test_addon_menu_left_of_halo_and_toggle(manager_pkg, page):
-    """按钮在 #haloBtn 左侧；面板列出磁盘插件；开关能 activate/deactivate（C 语义的前半）。"""
+def test_addon_menu_left_of_theme_and_toggle(manager_pkg, page):
+    """按钮在 #themeBtn 左侧；面板列出磁盘插件；开关能 activate/deactivate（C 语义的前半）。"""
     btn = page.locator("#fpAddonBtn")
     expect(btn).to_be_visible(timeout=20000)
     assert page.evaluate(
-        "() => document.getElementById('fpAddonBtn').nextElementSibling === document.getElementById('haloBtn')"
-    ), "插件按钮必须紧挨在 #haloBtn 之前（用户要的位置）"
+        "() => document.getElementById('fpAddonBtn').nextElementSibling === document.getElementById('themeBtn')"
+    ), "插件按钮必须紧挨在 #themeBtn 之前（用户要的位置）"
 
     btn.click()
     panel = page.locator(".fp-addon-panel")

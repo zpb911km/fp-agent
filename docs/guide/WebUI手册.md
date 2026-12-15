@@ -1071,8 +1071,6 @@ core 内置 `reload` 工具为两段式：先调用获得隔离测试告示与�
     │   ├── main.js        # ESM 入口：import 图装配 + 内联事件属性全局挂载
     │   ├── app.js         # 装配层（~105 行）：handlers 注册 + 启动分支 + 对 main.js re-export
     │   ├── ui.js          # barrel：聚合导出 components/
-    │   ├── halo.js        # 光环（Canvas 2D 状态机仿真，见 3.5）
-    │   ├── proj.js        # 光环投影（平行光投到各深度 UI 表面，见 3.5）
     │   ├── components/    # ui.js 拆出的 14 个组件模块（state/messages/stream/tools/…）
     │   ├── features/      # app.js 按职责拆分（2026-10 拆，原 1179 行/9 职责）
     │   │   ├── wire.js    #   27 个 on() 事件接线（契约测试从此抽取分发表）
@@ -1086,8 +1084,9 @@ core 内置 `reload` 工具为两段式：先调用获得隔离测试告示与�
 ```
 
 > 缓存失效：服务 index 时 `_stamp_cache()` 自动把 `?_t=` 改写为对应静态文件 mtime，
-> 并下发 `Cache-Control: no-cache` —— 改 ui.js/app.js/halo.js/proj.js/tokens.css 等即自动生效，
+> 并下发 `Cache-Control: no-cache` —— 改 ui.js/app.js/tokens.css 等即自动生效，
 > **无需**人肉同步 index.html 里的版本串（2026-10-08 起）。
+> 光环（halo.js/proj.js）已迁出主仓为 halo-proj addon，缓存由 addon 通道各自管理。
 
 ### 10.2 启动开发模式
 

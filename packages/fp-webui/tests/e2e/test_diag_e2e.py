@@ -15,8 +15,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
 import urllib.request
+from pathlib import Path
 
 import pytest
 from playwright.sync_api import expect
@@ -158,7 +161,7 @@ def test_diag_can_be_disabled(page, server):
     expect(page.locator(".status-bar")).to_be_visible()
     # 关闭后连入口热区都不建：不留一个"点了没反应"的 16px 盲区
     assert page.locator("#fp-diag-handle").count() == 0
-    # 也不许给业务按钮 💤 留下入口用样式（touch-action/callout 那条规则在这个 <style> 里）
+    # 也不许给业务按钮 🧩 留下入口用样式（touch-action/callout 那条规则在这个 <style> 里）
     assert page.locator("#fp-diag-style").count() == 0
 
 
@@ -243,69 +246,90 @@ def test_handle_tap_is_inert(page):
     assert fs == 0, f"短按热区污染了时间轴（{fs} 条 freeze 记录）"
 
 
-# ── 主入口：顶栏 💤（40×44，手指按得准）──────────────────────────────
-# 角热区 16×16 隐蔽但抠手指，所以主入口换成顶栏那颗 💤；角热区留着兜底
+@pytest.fixture()
+def addon_btn(server):  # noqa: ARG001 —— 只要服务起来了，env 就一定是隔离那份
+    """主入口 #fpAddonBtn（顶栏 🧩）由 protocol-draft 引导插件注入——没装就 skip。
+
+    与 test_price_indicator_e2e.py 同一取舍：插件缺席是合法状态，不是页面 JS 问题。
+    必须在 page 之前实例化（签名顺序即装载顺序）：main.js 顶层静态 import
+    引导插件，页面加载那一刻它就得在位。
+    """
+    src_root = (
+        Path(os.environ.get("FP_TEST_REAL_DATA_DIR", "") or str(Path.home() / ".local" / "share" / "fp"))
+        / "private"
+        / "addons"
+    )
+    src = src_root / "protocol-draft"
+    if not (src / "index.js").is_file():
+        pytest.skip(f"本机未安装引导插件 protocol-draft（{src}），主入口无按钮可钉")
+    dst_root = Path(os.environ["XDG_DATA_HOME"]) / "fp" / "private" / "addons"
+    shutil.copytree(src, dst_root / "protocol-draft", dirs_exist_ok=True)
+    yield
+    shutil.rmtree(dst_root / "protocol-draft", ignore_errors=True)
+
+
+# ── 主入口：顶栏 🧩（38×44，手指按得准）──────────────────────────
+# 角热区 16×16 隐蔽但抠手指，所以主入口换成顶栏那颗 🧩；角热区留着兜底
 # （窄屏抽屉展开时顶栏被 scrim/抽屉盖死，那时只有它可达）。
 
 
-def _halo_center(page) -> tuple[float, float]:
-    """顶栏 💤（主入口）的中心点。"""
-    box = page.locator("#haloBtn").bounding_box()
-    assert box, "#haloBtn 不在视口内，主入口无法命中"
+def _addon_center(page) -> tuple[float, float]:
+    """顶栏 🧩（主入口）的中心点。"""
+    box = page.locator("#fpAddonBtn").bounding_box()
+    assert box, "#fpAddonBtn 不在视口内，主入口无法命中"
     return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
 
 
-def _halo_on(page) -> bool:
-    return bool(page.evaluate("() => !!(window.isHaloEnabled && window.isHaloEnabled())"))
+def _panel_open(page) -> bool:
+    # 面板元素在 addon init 时即创建（hidden），故判据是 hidden 状态而非存在性
+    return page.evaluate("() => { const p = document.querySelector('.fp-addon-panel'); return !!p && !p.hidden; }")
 
 
-def test_long_press_halo_btn_enters_without_toggling_halo(page):
-    """长按 💤 → 冻结 + 进指认；**顺手把光环切了**就是这条的回归点。
+def test_long_press_addon_btn_enters_without_opening_panel(addon_btn, page):  # noqa: ARG001
+    """长按 🧩 → 冻结 + 进指认；**顺手把插件面板打开**就是这条的回归点。
 
-    💤 本来是纯业务按钮（`onclick="toggleHalo()"`）。长按成立后若不吞掉紧随
-    的那一次 click，用户「想报障」的代价是光环被切（还会连带一次 canvas 重来）。
+    🧩 本来是纯业务按钮（togglePanel）。长按成立后若不吞掉紧随的那次 click，
+    用户「想报障」的代价是面板弹开（连带一次面板动画与开关状态写入）。
     """
     page.wait_for_function("() => window.__fp_diag && window.__fp_diag.ring().length > 0")
-    before = _halo_on(page)
-    x, y = _halo_center(page)
+    x, y = _addon_center(page)
     _long_press_at(page, x, y, 900)
 
     expect(page.locator(".fp-diag-mask")).to_have_count(1)
-    assert page.evaluate("() => window.__fp_diag.frozen()") is True, "长按 💤 没冻住这一屏"
-    assert _halo_on(page) == before, "长按 💤 顺手把光环切了（业务被入口吞掉）"
+    assert page.evaluate("() => window.__fp_diag.frozen()") is True, "长按 🧩 没冻住这一屏"
+    assert not _panel_open(page), "长按 🧩 顺手把插件面板打开了（业务被入口吞掉）"
     fs = page.evaluate("() => window.__fp_diag.ring().filter(e => e[1] === 'F').length")
     assert fs >= 1, "长按成立却没在时间轴留 F 记录——事后无法判断这一屏是不是静止的"
 
     # 触屏浏览器补发的那次 click 会落在**按下时**的元素上（不是后出现的 mask），
-    # 桌面鼠标路径走不到这里。直接补一次：不吞掉它，光环就在这一刻被切。
-    page.eval_on_selector("#haloBtn", "el => el.click()")
+    # 桌面鼠标路径走不到这里。直接补一次：不吞掉它，面板就在这一刻弹开。
+    page.eval_on_selector("#fpAddonBtn", "el => el.click()")
     page.wait_for_timeout(100)
-    assert _halo_on(page) == before, "长按后补发的 click 没被吞：光环被切了"
+    assert not _panel_open(page), "长按后补发的 click 没被吞：面板弹开了"
 
     page.locator(".fp-diag-bar button.x").click()  # 退出（Esc 也行，这里显式点按钮）
     expect(page.locator(".fp-diag-mask")).to_have_count(0)
     assert page.evaluate("() => window.__fp_diag.frozen()") is False
-    assert _halo_on(page) == before, "退出模式时把光环一并切了"
+    assert not _panel_open(page), "退出模式时把面板一并打开了"
 
 
-def test_tap_halo_btn_still_toggles_halo(page):
-    """短按 💤 仍走业务：光环翻转、不进模式、时间轴不留 freeze 噪声。
+def test_tap_addon_btn_still_opens_panel(addon_btn, page):  # noqa: ARG001
+    """短按 🧩 仍走业务：面板开合、不进模式、时间轴不留 freeze 噪声。
 
     这是"把入口挂到业务按钮上"必须付的账：短按的语义一点都不能被长按吃掉。
     """
     page.wait_for_function("() => window.__fp_diag && window.__fp_diag.ring().length > 0")
-    before = _halo_on(page)
-    x, y = _halo_center(page)
+    x, y = _addon_center(page)
     page.mouse.click(x, y)
     page.wait_for_timeout(300)
 
-    assert _halo_on(page) != before, "短按 💤 没切光环——长按入口把业务吞了"
+    assert _panel_open(page), "短按 🧩 没开面板——长按入口把业务吞了"
     assert page.locator(".fp-diag-mask").count() == 0, "短按被误判成长按了"
     assert page.evaluate("() => window.__fp_diag.frozen()") is False
     fs = page.evaluate("() => window.__fp_diag.ring().filter(e => e[1] === 'F').length")
-    assert fs == 0, f"短按 💤 污染了时间轴（{fs} 条 freeze 记录）"
+    assert fs == 0, f"短按 🧩 污染了时间轴（{fs} 条 freeze 记录）"
 
-    page.mouse.click(x, y)  # 复原，别把光环开着留给后面的用例
+    page.mouse.click(x, y)  # 复原，别把面板开着留给后面的用例
     page.wait_for_timeout(200)
 
 

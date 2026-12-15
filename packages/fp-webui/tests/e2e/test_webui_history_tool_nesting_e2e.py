@@ -135,7 +135,10 @@ def test_26_history_two_tool_calls_share_one_card(browser, server):
         )
         assert hosts == 1, f"并行两次调用应共用同一张助手卡，实得 {hosts} 张"
 
-        # 参数映射（来自 assistant.tool_calls）也要正确：两条行各自显示自己那次调用的参数
+        # 参数映射（来自 assistant.tool_calls）也要正确：两条行各自显示自己那次调用的参数。
+        # 先等预览元素落位再取文本：渲染是同步的，但后台历史刷新可能恰好覆盖容器，
+        # 直接 evaluate 会偶发拿到空列表（竞态），expect 等待给渲染留出确定窗口。
+        expect(pg.locator("[data-fp-history] .tool-row-args-preview")).to_have_count(2)
         args = pg.evaluate(
             """() => [...document.querySelectorAll('[data-fp-history] .tool-row-args-preview')]
                      .map(e => e.textContent.trim())"""

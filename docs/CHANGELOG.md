@@ -248,7 +248,7 @@
 - `MapStatus` 新增 `paused`（用户暂停，安全阀）；`render_full` 待澄清列表带下标与已答内容（供 `/task answer` 定位）。
 - **edit_file 并行禁令 + subagent 超时语义**（2a27620）: `edit_file` 描述明示同一文件并行编辑禁令（防静默丢笔，多处修改须串行用新哈希）；`subagent` `timeout` 缺省/0 = 无限时长，显式正数仅钳下限 10s（原 300~900 钳制移除）。
 - **核心提示词精简**（95ab08f）: 移除角色/准则/风格段，保留通用 agent 定位与自举索引。
-- README / docs 同步：工具数 14→16；内置命令数 15→16（`/task` 由插件注入）；任务文件格式 v1→v2；内置插件清单增补 `agent_orchestrator`。
+- README / docs 同步：工具数 14→16；内置命令数 15→16（`/task` 由插件注入）；任务文件格式 v1→v2；内置插件清单增补 `agent_orchestrator`（后未落地，代码中不存在该插件；现行口径为 14 个内置命令 + `/sc`、`/task` 插件注入）。
 
 ### Fixed
 

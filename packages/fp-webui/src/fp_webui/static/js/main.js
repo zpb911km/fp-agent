@@ -7,8 +7,8 @@
    靠猴补丁依赖 ui 先执行。改为 module 后由 import 图显式表达，
    module 天然 defer，DOM 已解析的前提仍然成立。
 
-   halo.js / proj.js 已迁移至 halo-proj addon，由本入口动态
-   import 加载。本入口顶层只面对 ui / app 两个入口。
+   halo.js / proj.js 已迁移至 halo-proj addon，由 protocol-draft
+   面板加载（见文件末尾）。本入口顶层只面对 ui / app 两个入口。
 
    import 顺序 = 原加载顺序，保持语义等价。
    ═══════════════════════════════════════════════════════════ */

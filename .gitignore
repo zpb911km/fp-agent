@@ -106,3 +106,6 @@ htmlcov/
 
 # uv 本地锁定文件（库包发布，不跟踪 lock）
 uv.lock
+
+# 审计临时产物
+docs/audit/

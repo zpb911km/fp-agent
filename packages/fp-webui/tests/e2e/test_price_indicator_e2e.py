@@ -109,7 +109,7 @@ def test_indicator_only_for_deepseek_right_of_badge(addons_installed, page):  # 
         d = _ind(page)
         assert d["exists"] and d["hidden"] is False, f"{model} 应显示指示器"
         assert d["rightOfBadge"] is True, "指示器必须紧贴在 #modelBadge 右侧（previousElementSibling 是徽章）"
-        assert d["text"] in ("⚡ 峰价", "🌙 谷价"), f"{model} 文案异常: {d['text']!r}"
+        assert d["text"] in ("梁文峰", "梁文谷"), f"{model} 文案异常: {d['text']!r}"
         assert "北京" in str(d["title"]), "tooltip 应带北京时间"
         assert "09:00-12:00" in str(d["title"]), "tooltip 应写明峰价时段"
 
@@ -126,15 +126,15 @@ def test_indicator_only_for_deepseek_right_of_badge(addons_installed, page):  # 
 # 一次真实登录，而 /api/auth 按 IP 限频（10s 内 5 次）——拆开跑会在整套里撞限频，
 # 失败现象是「登录失败」而不是断言不符（实测：12 个用例连跑撞过 2 次）。
 CLOCK_CASES = [
-    (datetime(2026, 11, 25, 9, 30, tzinfo=TZ8), "⚡ 峰价"),  # 周三上午窗口内
-    (datetime(2026, 11, 25, 11, 59, tzinfo=TZ8), "⚡ 峰价"),  # 窗口右边界前一刻
-    (datetime(2026, 11, 25, 12, 0, tzinfo=TZ8), "🌙 谷价"),  # 午间空档（左闭右开）
-    (datetime(2026, 11, 25, 14, 0, tzinfo=TZ8), "⚡ 峰价"),  # 下午窗口起点
-    (datetime(2026, 11, 25, 18, 0, tzinfo=TZ8), "🌙 谷价"),  # 下午窗口终点
-    (datetime(2026, 11, 25, 3, 0, tzinfo=TZ8), "🌙 谷价"),  # 凌晨
-    (datetime(2026, 11, 28, 10, 0, tzinfo=TZ8), "🌙 谷价"),  # 周六（周末全天谷）
-    (datetime(2026, 10, 1, 10, 0, tzinfo=TZ8), "🌙 谷价"),  # 国庆（周四 + 法定节假日）
-    (datetime(2026, 10, 8, 10, 0, tzinfo=TZ8), "⚡ 峰价"),  # 节后同星期同时刻 → 回峰
+    (datetime(2026, 11, 25, 9, 30, tzinfo=TZ8), "梁文峰"),  # 周三上午窗口内
+    (datetime(2026, 11, 25, 11, 59, tzinfo=TZ8), "梁文峰"),  # 窗口右边界前一刻
+    (datetime(2026, 11, 25, 12, 0, tzinfo=TZ8), "梁文谷"),  # 午间空档（左闭右开）
+    (datetime(2026, 11, 25, 14, 0, tzinfo=TZ8), "梁文峰"),  # 下午窗口起点
+    (datetime(2026, 11, 25, 18, 0, tzinfo=TZ8), "梁文谷"),  # 下午窗口终点
+    (datetime(2026, 11, 25, 3, 0, tzinfo=TZ8), "梁文谷"),  # 凌晨
+    (datetime(2026, 11, 28, 10, 0, tzinfo=TZ8), "梁文谷"),  # 周六（周末全天谷）
+    (datetime(2026, 10, 1, 10, 0, tzinfo=TZ8), "梁文谷"),  # 国庆（周四 + 法定节假日）
+    (datetime(2026, 10, 8, 10, 0, tzinfo=TZ8), "梁文峰"),  # 节后同星期同时刻 → 回峰
 ]
 
 
@@ -148,7 +148,7 @@ def test_peak_valley_flips_with_clock(addons_installed, page):  # noqa: ARG001
         page.clock.set_fixed_time(when)
         page.evaluate("() => window.__fp_price.tick()")  # 时钟冻结 → 30s 定时器不跑，显式触发
         got = _ind(page)
-        if got["text"] != want or got["peak"] != ("1" if want == "⚡ 峰价" else "0"):
+        if got["text"] != want or got["peak"] != ("1" if want == "梁文峰" else "0"):
             wrong.append(f"{when.isoformat()} 期望 {want} 实得 {got['text']!r}(peak={got['peak']})")
     assert not wrong, "峰谷判定不符：\n" + "\n".join(wrong)
 

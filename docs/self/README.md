@@ -14,7 +14,7 @@
 
 | 能 | 不能 |
 |----|------|
-| ✅ 调用工具：`bash` / `read_file` / `write_file` / `edit_file` / `python` / `memory_save` / `memory_read` / `subagent` 等 | ❌ 主动触发斜杠命令（`/reload`、`/option list`、`/sc`……这些是**用户在终端输入**的界面） |
+| ✅ 调用工具：`bash` / `read_file` / `write_file` / `edit_file` / `python` / `memory_save` / `memory_read` 等（`subagent` 为 public 资产插件，默认 `.disabled`，启用后可用） | ❌ 主动触发斜杠命令（`/reload`、`/option list`、`/sc`……这些是**用户在终端输入**的界面） |
 | ✅ 用 `bash` 跑任意命令、读写用户数据目录 | ❌ 修改已安装的 `fp_core` 包源码（如非必要） |
 | ✅ 帮用户**编写**新扩展文件放到用户目录 | ❌ 让新扩展立即生效（需要用户执行 `/reload` 或重启） |
 | ✅ 读离线文档（`fp docs --list`） | ❌ 访问源码仓库（分发后不在你手里） |
