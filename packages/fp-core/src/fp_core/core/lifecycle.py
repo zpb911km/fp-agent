@@ -55,7 +55,7 @@ class LifecycleHook(Enum):
     ON_INTERRUPT = auto()  # #13 环顶中断检查抛出前 — data: reason（目前仅 io.info）
     ON_CTX_REPAIR = auto()  # #14 repair_tool_ordering 后 — data: repaired, messages（静默 mutation 观察点）
     ON_EARLY_EXIT = auto()  # #15 插件取消本轮 LLM 调用，早退 — data: reason（不落盘）
-    ON_BEFORE_LLM_CALL = auto()  # #16 LLM调用前 — 可修改 messages/tools，或取消调用
+    ON_BEFORE_LLM_CALL = auto()  # #16 LLM调用前 — 可改 messages 或取消（tools 只读，改工具表用 add_definition_filter）
     ON_AFTER_LLM_CALL = auto()  # #17 LLM返回后 — 可修改 response，或阻止工具执行；data 含 usage/model/latency_ms
     ON_CANCEL = auto()  # #19 CancelledError/KeyboardInterrupt 再抛出 process — data: reason
     ON_LLM_RETRY = auto()  # #20 tool 顺序错误修复后二次调用（不重过 BEFORE 门）— data: error
@@ -133,7 +133,8 @@ class BeforeLLMCallEvent:
     """ON_BEFORE_LLM_CALL 的事件上下文"""
 
     messages: list[dict[str, Any]]  # 传给 LLM 的消息（插件可修改）
-    tools: list[dict[str, Any]]  # 工具定义列表
+    tools: list[dict[str, Any]]  # 工具定义快照（**只读**：agent 不从本字段回读，改它无效。
+    # 要裁剪/改写工具表请用 ToolExecutor.add_definition_filter()——正规出口）
     # 插件改写后的消息：agent 收到后**整体替换并写回会话**（`_conv.replace_all`，
     # 随轮末 to_serializable() 落盘）——不再是"仅影响本次请求"。
     # 契约：改动应为末条 append 型（尾随 hint/注解）；改写历史消息会打掉已固化的

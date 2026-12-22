@@ -273,3 +273,28 @@ def test_faq_count_matches_docs():
     claimed = [int(m.group(1)) for m in re.finditer(r"(\d+)\s*个常见问题", doc)]
     assert claimed, "docs/README.md 中未找到 FAQ 数量声明"
     assert all(n == actual for n in claimed), f"FAQ 数量声明 {claimed} != 实际 {actual}"
+
+
+def test_before_llm_call_tools_not_documented_as_modifiable():
+    """ON_BEFORE_LLM_CALL 的 tools 是只读快照，文档不得再写「可修改 messages/tools」
+
+    依据：tool_executor.ToolExecutor.add_definition_filter 的注释 —— 工具表过滤链是
+    「正规落点」，取代「ON_BEFORE_LLM_CALL 修改 tools 不被 _invoke_llm 消费」的空转路径。
+    agent 只回读 modified_messages，从不回读 tools，故文档许诺「改 tools」是假的。
+    """
+    docs = [REPO_ROOT / "docs" / "dev" / "架构设计.md", REPO_ROOT / "docs" / "guide" / "插件系统.md"]
+    docs += sorted((REPO_ROOT / "docs").rglob("*.md"))
+    offenders: list[str] = []
+    for p in docs:
+        if p.name == "CHANGELOG.md":
+            continue
+        for lineno, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+            if re.search(r"可修改\s*messages\s*/\s*tools", line):
+                offenders.append(f"{p.relative_to(REPO_ROOT)}:{lineno}")
+    assert not offenders, "文档仍把 ON_BEFORE_LLM_CALL 的 tools 写成可修改：" + ", ".join(offenders)
+
+    # BeforeLLMCallEvent 字段表须列出 modified_messages（0.2.x 起语义变为写回会话）
+    arch = (REPO_ROOT / "docs" / "dev" / "架构设计.md").read_text(encoding="utf-8")
+    row = next((ln for ln in arch.splitlines() if "`BeforeLLMCallEvent` | `ON_BEFORE_LLM_CALL`" in ln), None)
+    assert row is not None, "架构设计.md 未找到 BeforeLLMCallEvent 字段表行"
+    assert "modified_messages" in row, f"字段表漏了 modified_messages: {row}"
