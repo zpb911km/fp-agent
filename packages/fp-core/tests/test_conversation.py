@@ -301,3 +301,94 @@ class TestReasoningContentForLLM:
         cs._messages.append({"role": "assistant", "content": "a", "reasoning_content": "t"})
         msgs = cs.get_messages_for_llm()
         assert msgs[1].get("reasoning_content") == "t"
+
+
+class TestHealDanglingToolCalls:
+    """heal_dangling_tool_calls() — 轮首自愈上下文序列断裂
+
+    回归现场 s_261222_112946732879：进程在工具在飞时被杀（IDE 重启），
+    落盘会话尾停在 assistant(tool_calls)，该 id 永远等不到 tool 消息 →
+    之后每次请求都被端点判 400。 healed 必须把断裂在事实源里就地补好。
+    """
+
+    def test_no_dangling_returns_empty(self):
+        from fp_core.core.conversation import ConversationState
+
+        cs = ConversationState("sys")
+        cs.add_user_message("q")
+        cs.append({"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]})
+        cs.add_tool_message("c1", "ok")
+        assert cs.heal_dangling_tool_calls() == []
+
+    def test_tail_dangling_filled_with_synthetic_result(self):
+        from fp_core.core.conversation import _MISSING_TOOL_RESULT_TEXT, ConversationState
+
+        cs = ConversationState("sys")
+        cs.add_user_message("q")
+        cs.append({"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]})
+        healed = cs.heal_dangling_tool_calls()
+        assert healed == ["c1"]
+        assert len(cs) == 4  # system / user / assistant / tool
+        assert cs[3]["role"] == "tool"
+        assert cs[3]["tool_call_id"] == "c1"
+        assert cs[3]["content"] == _MISSING_TOOL_RESULT_TEXT
+
+    def test_heal_is_idempotent(self):
+        from fp_core.core.conversation import ConversationState
+
+        cs = ConversationState("sys")
+        cs.add_user_message("q")
+        cs.append({"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]})
+        assert cs.heal_dangling_tool_calls() == ["c1"]
+        n = len(cs)
+        assert cs.heal_dangling_tool_calls() == []
+        assert len(cs) == n
+
+    def test_partial_answer_fills_only_missing(self):
+        from fp_core.core.conversation import ConversationState
+
+        cs = ConversationState("sys")
+        cs.add_user_message("q")
+        cs.append({"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}, {"id": "c2"}]})
+        cs.add_tool_message("c1", "结果1")
+        assert cs.heal_dangling_tool_calls() == ["c2"]
+        ids = [m.get("tool_call_id") for m in cs.messages if m["role"] == "tool"]
+        assert ids == ["c1", "c2"]
+        assert cs.messages[3]["content"] == "结果1"  # 已有应答原样保留
+
+    def test_dangling_mid_table_still_healed(self):
+        """断裂点后面已经追加了 user 消息（旧 400 之后用户又发了一条）"""
+
+        from fp_core.core.conversation import ConversationState
+
+        cs = ConversationState("sys")
+        cs.add_user_message("q1")
+        cs.append({"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]})
+        cs.add_user_message("q2")
+        assert cs.heal_dangling_tool_calls() == ["c1"]
+        roles = [m["role"] for m in cs.messages]
+        assert roles == ["system", "user", "assistant", "tool", "user"]
+
+    def test_healed_messages_request_shape_is_legal(self):
+        """自愈后出网序列合法：每个 assistant.tool_calls 后紧跟足量 tool 消息"""
+
+        from fp_core.core.conversation import ConversationState
+
+        cs = ConversationState("sys")
+        cs.add_user_message("q")
+        cs.append({"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}, {"id": "c2"}]})
+        cs.heal_dangling_tool_calls()
+        msgs = cs.get_messages_for_llm()
+        i = 0
+        while i < len(msgs):
+            if msgs[i]["role"] == "assistant" and msgs[i].get("tool_calls"):
+                want = {tc["id"] for tc in msgs[i]["tool_calls"]}
+                got = set()
+                j = i + 1
+                while j < len(msgs) and msgs[j]["role"] == "tool":
+                    got.add(msgs[j]["tool_call_id"])
+                    j += 1
+                assert want <= got, f"请求面仍缺 tool 应答: {want - got}"
+                i = j
+            else:
+                i += 1

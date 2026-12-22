@@ -22,6 +22,65 @@ from typing import Any
 #   并破坏前缀缓存（这些键还可能被端点判为未知字段）。
 _NOT_SENT_TO_LLM: frozenset[str] = frozenset({"server_tool_calls", "annotations"})
 
+# assistant(tool_calls) 有 id 拿不到对应 tool 消息时补的合成应答文本。
+# 为什么必须有（回归现场 s_261222_112946732879）：进程在工具在飞时被杀
+# （IDE 重启 / 崩溃 / reload 竞态），落盘会话尾就停在 assistant(tool_calls)，
+# 该 id 永远等不到 tool 消息 → 之后**每一次**请求都被端点判 400
+# "An assistant message with 'tool_calls' must be followed by tool messages
+# responding to each 'tool_call_id'" → 会话永久卡死，只能人工 /back。
+# 序列合法性是请求面的硬约束，不能寄望于「中断一定会补齐」（那只覆盖
+# reload 一条路径，见 handoff.perform_exec_reload）。
+_MISSING_TOOL_RESULT_TEXT = (
+    "⏹ 该工具调用没有返回结果——进程在它执行期间中断/重启，结果已丢失。不要假设它成功；若仍需该信息请重新调用。"
+)
+
+
+def _fill_missing_tool_results(
+    messages: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """给「有 tool_calls 但缺 tool 应答」的 id 就地补合成 tool 消息。
+
+    纯增量：只**插入** tool 消息，不改写、不删除任何已有消息（幂等——
+    补过的列表再跑一次不会再补）。扫描全表而非只看尾部：一旦某个 user 消息
+    已经追加在断裂的 assistant 之后，断裂点就不在尾上了。
+
+    Returns: (补齐后的列表, 本次补齐的 tool_call_id 列表)
+    """
+    out: list[dict[str, Any]] = []
+    filled: list[str] = []
+    i = 0
+    n = len(messages)
+    while i < n:
+        m = messages[i]
+        out.append(m)
+        tcs = m.get("tool_calls") if m.get("role") == "assistant" else None
+        if not tcs:
+            i += 1
+            continue
+        ids = [tc.get("id") for tc in tcs if tc.get("id")]
+        if not ids:
+            i += 1
+            continue
+        # 紧跟在 assistant 之后的连续 tool 消息 = 这一轮的应答段
+        answered: set[str] = set()
+        j = i + 1
+        while j < n and messages[j].get("role") == "tool":
+            out.append(messages[j])
+            tid = messages[j].get("tool_call_id")
+            if tid:
+                answered.add(tid)
+            j += 1
+        for tid in ids:
+            if tid not in answered:
+                out.append({
+                    "role": "tool",
+                    "tool_call_id": tid,
+                    "content": _MISSING_TOOL_RESULT_TEXT,
+                })
+                filled.append(tid)
+        i = j
+    return out, filled
+
 
 class ConversationState:
     """上下文状态的唯一所有者"""
@@ -195,7 +254,12 @@ class ConversationState:
 
         当 tool_call 和 tool_result 不成对时（例如中断导致），
         将孤立的 tool 消息转为 system 消息保留信息。
+
+        两个方向都要修（端点两条都会判 400）：
+          - 有 tool 消息却无对应 tool_call → 转 system 保留信息（下方 buffer）；
+          - 有 tool_call 却无 tool 应答 → 先补合成 tool 消息（_fill_missing_tool_results）。
         """
+        messages, _filled = _fill_missing_tool_results(messages)
         result: list[dict[str, Any]] = []
         buffer: list[dict[str, Any]] = []
         active_tool_ids: set[str] = set()
@@ -234,6 +298,23 @@ class ConversationState:
             result.append({"role": "system", "content": combined.strip()})
 
         return result
+
+    def heal_dangling_tool_calls(self) -> list[str]:
+        """把「assistant(tool_calls) 缺 tool 应答」的断裂**写回**消息表（幂等）。
+
+        与 ``_repair_ordering`` 的分工：后者只修**请求副本**（不碰磁盘历史），
+        本方法修**事实源**——断裂留在 _messages 里的话，每轮都要靠请求副本
+        兜底，且历史/展示视图仍是非法序列（一次中断就永久带病）。
+
+        Returns: 本次补齐的 tool_call_id 列表（空 = 本来就合法）。
+        """
+        if len(self._messages) <= 1:
+            return []
+        head, body = self._messages[0], self._messages[1:]
+        healed, filled = _fill_missing_tool_results(body)
+        if filled:
+            self._messages = [head] + healed
+        return filled
 
     def repair_tool_ordering(self) -> int:
         """修复当前消息列表的 tool 顺序，返回修复/转换的消息数"""

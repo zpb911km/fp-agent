@@ -1073,6 +1073,20 @@ class Agent:
 
         self._cancelled_by_user = False
 
+        # ── 轮首自愈：上下文序列断裂（assistant.tool_calls 缺应答）──
+        # 谁都能留下这种断裂：进程被 IDE 重启/崩溃杀掉、reload 竞态、/back 落在
+        # 工具轮中间。它是**粘性**的——端点每次 400，会话就此无法使用，只能人工
+        # /back（回归现场 s_261222_112946732879：Zed 12:02 重启，把在飞的唤醒轮
+        # 连工具结果一起带走，之后每条消息都 400）。请求面已有兜底（_repair_ordering），
+        # 这里把断裂在事实源里就地补好，让会话自己爬起来。
+        _healed = self._conv.heal_dangling_tool_calls()
+        if _healed:
+            self.io.warning(
+                f"⚠️ 会话序列断裂已自愈：{len(_healed)} 个工具调用没有结果"
+                f"（{', '.join(_healed[:3])}{'…' if len(_healed) > 3 else ''}），"
+                "已补「结果丢失」合成应答"
+            )
+
         if not continuation:
             # ── #4 输入到达（journal 的 input 行之一） ──
             await self.lifecycle.emit(
