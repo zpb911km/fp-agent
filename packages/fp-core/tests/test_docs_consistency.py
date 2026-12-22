@@ -91,8 +91,15 @@ def _plugin_registered_tool_count() -> int:
     return total
 
 
+def _builtin_command_count() -> int:
+    """仓库内置命令数（仅 commands/ 自动发现文件；插件注入的 /sc、/task 不算）"""
+    d = SRC / "commands"
+    return len([f for f in os.listdir(d) if f.endswith(".py") and f != "__init__.py"])
+
+
 HOOKS = _hook_count()
 COMMANDS = _command_count()
+BUILTIN_COMMANDS = _builtin_command_count()
 CORE_TOOLS = _core_tool_count()
 PLUGIN_TOOLS = _extension_tool_count() + _plugin_registered_tool_count()
 TOTAL_TOOLS = CORE_TOOLS + PLUGIN_TOOLS
@@ -106,7 +113,7 @@ KEYWORDS = [
     ("生命周期钩子", HOOKS),
     ("钩子点", HOOKS),
     ("钩子", HOOKS),
-    ("内置命令", COMMANDS),
+    ("内置命令", BUILTIN_COMMANDS),
     ("斜杠命令", SLASH_COMMAND_ALLOWED),
     ("命令", COMMANDS),
     ("核心工具", CORE_TOOLS),
@@ -168,7 +175,8 @@ def test_docs_numbers_match_source():
     """README + docs 中所有「N 个钩子/命令/工具」声明与源码一致"""
     md_files = [REPO_ROOT / "README.md"]
     md_files += sorted((REPO_ROOT / "docs").rglob("*.md"))
-    md_files = [p for p in md_files if p.name != "CHANGELOG.md"]
+    # CHANGELOG 是历史日志；docs/audit/ 是审计快照（引用的是当时的原文），均不做数字校验
+    md_files = [p for p in md_files if p.name != "CHANGELOG.md" and "audit" not in p.parts]
 
     errors: list[str] = []
     for p in md_files:
