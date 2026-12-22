@@ -20,6 +20,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -70,6 +71,107 @@ def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         return int(s.getsockname()[1])
+
+
+# ── addon 探针包（session 级，必须**先于** server 子进程落盘）──────────────
+# 服务端 addon 只在 webui 启动时加载（fp_webui.addons.load_server_addons）：
+# 进程起来之后再往 addons 目录里塞包，清单能看见但 server 部件不会加载。
+# 所以探针包用 session 级 autouse 夹具——它先于任何 session 级非 autouse 夹具
+# （含 server）实例化，且与用例文件无关（别的 e2e 文件先跑也不会让探针缺席）。
+#
+# 客户端探针**不碰 DOM**（只写 window.__e2eAddonProbe）：它默认启用，会在每个
+# e2e 页面上 activate，往 body 里塞节点就会污染别的用例的 DOM 断言。
+ADDON_PROBE = "e2e-probe"
+ADDON_BROKEN = "e2e-broken"
+
+_PROBE_CLIENT_JS = """/* e2e 探针：不碰 DOM，只把生命周期写进全局（免得污染别的用例的页面）。 */
+export function activate(host) {
+  window.__e2eAddonProbe = { active: true, name: host.name, title: host.manifest.title };
+}
+export function deactivate() { delete window.__e2eAddonProbe; }
+"""
+
+_PROBE_SERVER_PY = '''"""e2e 探针 addon 的服务端部件：验证 RPC 桥（同步/异步/异常/参数透传）。"""
+
+CALLS = {"n": 0}
+
+
+def register(host):
+    def probe_ping(params):
+        CALLS["n"] += 1
+        return {"pong": params.get("msg", ""), "addon": host.name, "calls": CALLS["n"]}
+
+    async def probe_async(params):
+        return {"sum": sum(params.get("nums") or [])}
+
+    def probe_boom(params):
+        raise RuntimeError("探针故意炸")
+
+    host.rpc["probe.ping"] = probe_ping
+    host.rpc["probe.async"] = probe_async
+    host.rpc["probe.boom"] = probe_boom
+
+
+# 另一条注册路径：模块级 rpc 表（不用 register() 也能被桥接）
+rpc = {"probe.echo": lambda params: {"echo": params}}
+'''
+
+_BROKEN_SERVER_PY = 'raise RuntimeError("e2e 探针：import 期就炸")\n'
+
+
+def _addon_manifest(name: str, title: str, *, icon: str, has_server: bool) -> dict:
+    m: dict = {
+        "schema": 1,
+        "name": name,
+        "type": "addons",
+        "description": "e2e 探针 addon",
+        "author": "",
+        "license": "GPL-3.0",
+        "title": title,
+        "icon": icon,
+        "client": {"entry": "index.js"},
+    }
+    if has_server:
+        m["server"] = {"entry": "__init__.py"}
+    return m
+
+
+@pytest.fixture(scope="session", autouse=True)
+def addon_probes() -> Iterator[dict[str, Path]]:
+    """在隔离数据目录里造两个探针 addon 包（+ 一个 .py 验白名单拒绝）。
+
+    · e2e-probe  —— 好的包：client（全局标记）+ server（rpc 表）
+    · e2e-broken —— 坏的服务端：import 期即抛 → 清单里带 server_error，webui 照常起
+    """
+    addons = Path(os.environ["XDG_DATA_HOME"]) / "fp" / "private" / "addons"
+    probe = addons / ADDON_PROBE
+    broken = addons / ADDON_BROKEN
+    shutil.rmtree(probe, ignore_errors=True)
+    shutil.rmtree(broken, ignore_errors=True)
+    (probe / "client").mkdir(parents=True)
+    (probe / "server").mkdir(parents=True)
+    (probe / "addon.json").write_text(
+        json.dumps(_addon_manifest(ADDON_PROBE, "探针插件", icon="🔬", has_server=True), ensure_ascii=False),
+        encoding="utf-8",
+    )
+    (probe / "client" / "index.js").write_text(_PROBE_CLIENT_JS, encoding="utf-8")
+    (probe / "client" / "notes.py").write_text("raise SystemExit('never served')\n", encoding="utf-8")
+    (probe / "server" / "__init__.py").write_text(_PROBE_SERVER_PY, encoding="utf-8")
+
+    (broken / "client").mkdir(parents=True)
+    (broken / "server").mkdir(parents=True)
+    (broken / "addon.json").write_text(
+        json.dumps(_addon_manifest(ADDON_BROKEN, "坏探针", icon="💥", has_server=True), ensure_ascii=False),
+        encoding="utf-8",
+    )
+    (broken / "client" / "index.js").write_text(
+        "export function activate() { window.__e2eBrokenActivated = true; }\n", encoding="utf-8"
+    )
+    (broken / "server" / "__init__.py").write_text(_BROKEN_SERVER_PY, encoding="utf-8")
+
+    yield {"probe": probe, "broken": broken}
+    shutil.rmtree(probe, ignore_errors=True)
+    shutil.rmtree(broken, ignore_errors=True)
 
 
 @contextlib.contextmanager

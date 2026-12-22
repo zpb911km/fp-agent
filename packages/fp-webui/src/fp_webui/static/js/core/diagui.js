@@ -605,7 +605,7 @@ function toast(msg, bad) {
        `.fp-diag-*`，没有它）：报障时它仍是可指认的目标——「我点这个按钮
        没反应」这类反馈正需要它。 */
 var HANDLE_ID = 'fp-diag-handle';
-var MAIN_ENTRY_ID = 'fpAddonBtn';   // 顶栏 🧩（protocol-draft 插件管理器按钮）
+var MAIN_ENTRY_ID = 'fpAddonBtn';   // 顶栏 🧩（webui addon 宿主管理器的面板按钮）
 
 /* 长按成立 → 吞掉这一次 click（一次性 + 超时自清，别误吞下一次正常点击） */
 var _swallow = null, _swallowUntil = 0;
@@ -698,8 +698,9 @@ function armSwallow(node) {
 function bindEntries() {
   bindSwallow();
   bindPressEntry(ensureHandle());                               // 兜底：右下角 16×16
-  /* 主入口：顶栏 🧩。该按钮由 protocol-draft 插件异步创建（动态 import），
-     diaguiInit 同步执行时它还不存在 → MutationObserver 等它出现再绑。 */
+  /* 主入口：顶栏 🧩。该按钮由宿主 addon 管理器（features/addons.js）在
+     登录后 initApp 里异步创建，diaguiInit 同步执行时它还不存在 →
+     MutationObserver 等它出现再绑。 */
   var mainBtn = document.getElementById(MAIN_ENTRY_ID);
   if (mainBtn) {
     bindPressEntry(mainBtn);

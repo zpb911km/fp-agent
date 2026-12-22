@@ -32,6 +32,7 @@ import socket
 import sys
 import tempfile as _tempfile
 import time
+import traceback
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from typing import Any, cast
@@ -62,6 +63,7 @@ from fp_core.api import (
     portal,
 )
 from fp_core.logger import get_logger
+from fp_webui import addons
 from fp_webui.bridge import WebUIBridge
 from fp_webui.protocol import SCHEMA
 
@@ -1857,25 +1859,28 @@ if os.path.isdir(_static_dir):
 
 
 # ════════════════════════════════════════════════════════════
-# 6b. 客户端插件包（addons）—— 实验性文件通道
+# 6b. 客户端插件包（addons）—— ext 资产类型 addons 的宿主面
 # ════════════════════════════════════════════════════════════
 #
-# 权责边界（重要，改动前先读）：
-#   webui 只提供**服务器文件接口**，不管理插件——清单拉取、已加载注册表、
-#   下拉菜单、开关状态全部由插件自己实现。引导也只是 static/js/main.js 里
-#   一行硬编码 import。协议还是草稿、随时会改，故全部外置：
-#   不纳入 ext 资产体系（不走 ASSET_TYPES、不做 Python 审查、不进 fp ext list）。
+# addon 是 ext 体系的资产类型（fp ext 管理，不碰 core），包布局：
+#   {DATA}/{fetched,public,private}/addons/<name>/
+#       addon.json   ext 兼容 manifest（唯一注册信息）
+#       client/      前端 ESM（宿主 import 后 activate/deactivate）
+#       server/      服务端 Python 包（可选；__init__.py 导出 register(host) + rpc 表）
 #
-# 位置固定：{DATA}/private/addons/<name>/，文件夹即插件包，可含任意静态资源。
-#   GET /api/addons            磁盘清单（鉴权：路径以 /api/ 开头，auth_middleware 覆盖）
-#   GET /addons/{name}/{path}  插件静态资源（免鉴权，与 /static 同待遇——
-#                              <script type="module"> / <link> / import() 都带不了
-#                              Authorization 头，必须公开；插件源码本就在本机）
-_ADDONS_DIR: str = os.path.join(get_data_dir(), "private", "addons")
+# webui 只做三件事（能力都在 fp_webui.addons 里）：
+#   GET  /api/addons                     清单（三来源覆盖序，只读磁盘）
+#   POST /api/addons/{name}/rpc/{method}  服务端能力桥（路由恒定，不随开关变化）
+#   GET  /addons/{name}/{path}           client/ 静态资源（免鉴权，同 /static 待遇——
+#                                        <script type="module"> / import() 带不了 Authorization）
+#
+# 开关状态只在浏览器 localStorage（fp_addons_enabled），服务端**没有**状态文件：
+# 代码即真相。webui 启动即加载全部 server 部件，开关只决定前端是否 activate/调用。
+# 管理器面板是 webui 自己的组件（static/js/features/addons.js），不再是某个 addon。
 
 # 静态资源扩展名白名单：不在表里的扩展名一律 404。
 # 用白名单而非黑名单：目录在 DATA 下，任何文件都可能被放进来（.env / .bak /
-# .py），漏一个就是整目录可下载。
+# .py），漏一个就是整目录可下载。**server/ 的 .py 因此天然不会被静态通道吐出**。
 _ADDON_MIME: dict[str, str] = {
     ".js": "text/javascript; charset=utf-8",
     ".mjs": "text/javascript; charset=utf-8",
@@ -1895,49 +1900,52 @@ _ADDON_MIME: dict[str, str] = {
     ".ttf": "font/ttf",
 }
 
+# 服务端部件在进程启动时全量加载（新增/改动 server 代码需重启 webui 生效）。
+addons.load_server_addons()
+
 
 @app.get("/api/addons")
 async def list_addons() -> dict[str, Any]:
-    """列出插件文件夹（只读磁盘；不持有任何开关状态）。
+    """列出 addon 包（只读磁盘；不持有任何开关状态）。"""
+    return {"addons": addons.discover()}
 
-    manifest 缺失或损坏**不隐藏**该插件：协议未定，先让它能跑起来，
-    显示成什么样由前端自己决定。开关状态归前端 localStorage。
+
+@app.post("/api/addons/{name}/rpc/{method}")
+async def addon_rpc(name: str, method: str, request: Request) -> dict[str, Any]:
+    """服务端 addon 的能力桥：body = {"params": {...}}，回 {"result": ...}。
+
+    单一参数化入口 → 路由表恒定：开关只翻前端的布尔，不需要挂/卸路由。
+    鉴权由 auth_middleware 统一覆盖（/api/ 前缀）。
     """
-    items: list[dict[str, Any]] = []
     try:
-        names = sorted(os.listdir(_ADDONS_DIR))
-    except OSError:
-        names = []
-    for name in names:
-        if name.startswith("."):
-            continue
-        plugin_dir = os.path.join(_ADDONS_DIR, name)
-        if not os.path.isdir(plugin_dir):
-            continue
-        manifest: dict[str, Any] | None = None
-        manifest_path = os.path.join(plugin_dir, "addon.json")
-        if os.path.isfile(manifest_path):
-            try:
-                with open(manifest_path, encoding="utf-8") as f:
-                    loaded = json.load(f)
-                manifest = cast("dict[str, Any]", loaded) if isinstance(loaded, dict) else None
-            except (OSError, ValueError):
-                manifest = None  # 坏 manifest 只降级，不抛错
-        items.append({"name": name, "manifest": manifest})
-    return {"addons": items}
+        payload: Any = await request.json()
+    except Exception:
+        payload = {}
+    params = cast(dict[str, Any], payload).get("params") if isinstance(payload, dict) else None
+    try:
+        result = await addons.call_rpc(name, method, params)
+    except addons.AddonRpcNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except addons.AddonRpcBadRequestError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 — addon 自己的异常变成 500，不拖垮 webui
+        get_logger().warning(f"[addons] rpc {name}.{method} 失败: {exc}\n{traceback.format_exc()}")
+        raise HTTPException(status_code=500, detail=f"{type(exc).__name__}: {exc}") from exc
+    return {"result": result}
 
 
 @app.get("/addons/{name}/{path:path}")
 async def addon_asset(name: str, path: str, request: Request) -> Response:
-    """插件静态资源：realpath 校验防穿越 + 扩展名白名单。"""
-    if not name or name in {".", ".."} or "/" in name or "\\" in name:
-        raise HTTPException(status_code=404, detail="未找到")
+    """addon 前端静态资源（<pkg>/client/<path>）：realpath 校验防穿越 + 扩展名白名单。"""
     media_type = _ADDON_MIME.get(os.path.splitext(path)[1].lower())
     if media_type is None:
         raise HTTPException(status_code=404, detail="未找到")
+    cdir = addons.client_dir(name)
+    if not cdir or not os.path.isdir(cdir):
+        raise HTTPException(status_code=404, detail="未找到")
 
-    root = os.path.realpath(_ADDONS_DIR)
-    target = os.path.realpath(os.path.join(root, name, path))
+    root = os.path.realpath(cdir)
+    target = os.path.realpath(os.path.join(root, path))
     # 必须真落在 root 之内：挡住 ../ 以及指向外部的符号链接
     if not target.startswith(root + os.sep) or not os.path.isfile(target):
         raise HTTPException(status_code=404, detail="未找到")

@@ -254,9 +254,9 @@ fp-webui
 表面上的影像 —— 详见下面的「投影」。
 
 > **已迁移为 addon**：`halo.js` / `proj.js` 从主仓 `static/js/` 迁入
-> `addons/halo-proj/`，由 protocol-draft 面板加载（`enabled_by_default: true`，
+> `addons/halo-proj/`，由 webui 的 addon 宿主管理器加载（默认启用，
 > 登录后自动激活）。顶栏 ✨/💤 开关按钮已移除——halo 是否显示取决于
-> 面板中 halo-proj 的开关状态。
+> 面板（顶栏 🧩）中 halo-proj 的开关状态。
 
 - **实现**：`halo.js` 用 Canvas 2D 逐帧绘制，移植自
   `tools/halo2139_sim.py`（Rain World `OracleGraphics.Halo` 的逐参数复现）——
@@ -672,47 +672,69 @@ Agent 侧约定：hub 是哑的——收件处理、文件挪放、产物放 `fp
 
 ---
 
-## 5.y 客户端插件（addons，实验 · 暂行）
+## 5.y 客户端插件（addons）—— ext 资产类型 `addons`
 
-前端可以被现场扩展，但**插件协议一个字都还没定**，所以宿主刻意不建插件系统，
-只开两条文件口子：
+前端可被现场扩展。addon 是 `fp ext` 的**第五类资产**：位置
+`{DATA}/{fetched,public,private}/addons/<name>/`（三来源覆盖序 private > public >
+fetched），**归 fp 入口的 ext 管**（`fp ext list/new/install/promote/share/check` 都认它），
+webui 不碰 core。
+
+```
+{DATA}/{fetched,public,private}/addons/<name>/
+  addon.json      ext 兼容 manifest（唯一注册信息）
+  client/         前端 ESM：manifest.client.entry（默认 index.js），导出 activate/deactivate
+  server/         服务端 Python 包（可选）：__init__.py 导出 register(host) + rpc 表
+```
+
+`addon.json`（**没有 version 字段**：代码即真相，版本由 git/仓库承担）：
+
+```json
+{
+  "schema": 1, "name": "deepseek-price", "type": "addons",
+  "description": "...", "author": "", "license": "GPL-3.0",
+  "title": "DeepSeek 峰谷价", "icon": "💰",
+  "client": {"entry": "index.js"},
+  "server": {"entry": "__init__.py"}
+}
+```
+
+新建：`fp ext new addons <name>`（生成 `addon.json` + `client/index.js` 脚手架）；已有的
+addon 包用 `fp ext list` / `info` / `check` 查看。
 
 | 接口 | 鉴权 | 说明 |
 |---|---|---|
-| `GET /api/addons` | 需 token | 列 `{DATA}/private/addons/` 下的文件夹：`{addons:[{name, manifest\|null}]}`。`addon.json` 缺失/损坏**不隐藏**该插件，只降级成 `manifest: null` |
-| `GET /addons/<name>/<path>` | **免鉴权** | 插件静态资源。`<script type="module">` / `<link>` / `import()` 都带不了 `Authorization` 头，故与 `/static` 同待遇；**扩展名白名单**（js/mjs/css/json/map/md/txt/svg/png/jpg/gif/webp/woff/woff2/ttf）+ `realpath` 必须真落在插件根内（同时挡 `../` 与指向外部的符号链接）+ `no-cache`/ETag（改一行插件、F5 即生效） |
+| `GET /api/addons` | 需 token | 三来源清单（覆盖序）：`{addons:[{name, manifest, source, has_server, server_loaded, server_error}]}`。`addon.json` 缺失/损坏**不隐藏**该包（`manifest: null`），坏包看得见 |
+| `POST /api/addons/<name>/rpc/<method>` | 需 token | 服务端能力桥：body `{"params": {...}}` → `{"result": ...}`。404=包/方法不存在，400=params 非对象，500=addon 自己抛错（**不拖垮 webui**） |
+| `GET /addons/<name>/<path>` | **免鉴权** | `client/` 下的静态资源（`<script type="module">` / `import()` 带不了 `Authorization` 头，故与 `/static` 同待遇）。**扩展名白名单**（js/mjs/css/json/map/md/txt/svg/png/jpg/gif/webp/woff/woff2/ttf）+ `realpath` 必须真落在 `client/` 内（同时挡 `../` 与指向外部的符号链接）+ `no-cache`/ETag（改一行刷新即生效）。`server/` 的 `.py` 与包根 `addon.json` 天然取不到 |
 
-**权责边界（改之前先读）**：宿主只做文件通道——清单拉取、已加载注册表、
-下拉菜单、开关状态、CSS 全部在插件自己手里。`static/js/main.js` 末尾只有**一行硬编码**
-`import('/addons/protocol-draft/index.js')`，`.catch` 只 `console.warn`：没有通用发现规则
-之前不在这里长第二行逻辑，插件缺席或写坏不能影响主应用。
+**权责（改之前先读）**：发现、加载、开关**全是宿主的事**
+（`fp_webui/addons.py` + `static/js/features/addons.js`），管理器面板是 webui 自己的组件
+（顶栏 🧩，紧挨 `#themeBtn` 左侧）。`main.js` 里那行硬编码 import 已删——登录后由
+`features/bootstrap.js` 的 `initApp()` 拉起宿主管理器（清单接口要 token，登录前拉会 401）。
 
-同样故意**不碰**的两处：`core/events.js` 的 `Map<type, fn>` 单值（`on()` 重复注册是覆盖，
-把单值改多播属独立重构，不在实验特性里夹带）；`ext` 资产体系（`fp ext` 的
-promote/share/审查全假设单文件 py，`ext_scanner` 只扫 `.py`，把插件包塞进去
-等于「零扫描即通过」的假语义）。位置在 `private/`，但**不等于**纳入资产体系。
+**开关状态只在浏览器 `localStorage.fp_addons_enabled`**，服务端**没有**状态文件
+（多一份状态就是多一个自称真相的真相）。于是：
 
-**加一个插件**（刷新页面即可，不必重启 fp 进程）：
+- webui 启动即**全量加载** `server/` 部件、RPC 路由恒挂（单一参数化入口 → 路由表恒定，
+  热开关不需要卸载路由）；开关只决定前端是否 activate / 是否调用。
+- 开关是**热**的：toggle → 立即 `deactivate()` / `activate()`，不用刷新。
+- 多标签页同步靠 `window` 的 `storage` 事件（不再靠刷新）。
+- 不对称：`client/` 改一行刷新即生效；**新增/改动 `server/` 要重启 webui**。
 
-```
-~/.local/share/fp/private/addons/<name>/
-  addon.json     # 可选：name/title/version/api/icon/entry/enabled_by_default/desc
-  index.js       # ESM，导出 activate(host) / deactivate()
-  ...            # 随便放 css / 图片 / 子模块，相对 import 自动解析到本目录
-```
+**契约**：客户端 `host` = `{ name, manifest, call(method, params), asset(rel) }`，
+`host.call('models.switch', {kid})` → `POST /api/addons/<name>/rpc/models.switch`；
+`host.asset('x.png')` → `/addons/<name>/x.png`。服务端 `host`（`register(host)` 拿到）=
+`{ name, dir, manifest, portal, logger, rpc }`，`portal` 即 `fp_core.api` 唯一接口组；
+rpc 方法从 `host.rpc[...]` 注册，或 export 模块级 `rpc` 表。
 
-**契约（暂行）**：副作用只写在 `activate(host)` 里（同一次会话内重复 `import()` 命中模块
-缓存、不重跑模块体，只重跑 `activate()`）；开关语义 **C**——`deactivate()` 立即撤销 +
-写 `localStorage.fp_addons_enabled`，刷新后彻底不再 `import`；引导插件自身恒启用
-（入口在 `main.js`，菜单里开关置灰）。`host` 目前给 `{name, api:1, manifest, manager}`，
-**同源全权**：可读写 `store`、订阅全部 WS 事件、发任意 C2S 帧、注册渲染器与 UI 挂点、
-直接 `fetch`——不沙箱、不白名单，只在菜单与文档标「实验」。唯一配套的是**故障隔离**：
-`dispatch` 逐个 handler try/catch、单插件 load 失败跳过、连续抛错 N 次自动 `deactivate`。
+副作用只许写在 `activate(host)` 里——同一页面会话内重复 `import()` 命中 ESM 模块缓存、
+不重跑模块体，只重跑 `activate()`；因此 `deactivate()` **必须完整撤销**（元素、样式、监听、
+定时器一并撤），热开关会反复调用两者，「隐藏但没拆」就是泄漏。一个 addon 的 `server/`
+import 期就炸 → 只记进清单的 `server_error`（面板显示「失败」），`/api/health` 照常 200。
 
 已知限制：清单接口要 token，故加载在登录后开始；插件改动不触发宿主构建戳提示
-（`_compute_build_stamp` 只扫包内 static），改完自己刷新；多标签页开关状态靠
-`localStorage`、不实时同步。**不要把插件放进 `static/`**——那会被分发出去，
-且 `?_t=` 改写会漏掉子模块。
+（`_compute_build_stamp` 只扫包内 static），改完自己刷新。**不要把插件放进 `static/`**
+——那会被分发出去，且 `?_t=` 改写会漏掉子模块。
 
 **范例插件 `deepseek-price`**（`~/.local/share/fp/private/addons/deepseek-price/`，
 自带 `README.md` 即协议参考）：模型徽章 `#modelBadge` 显示 deepseek 系模型时，

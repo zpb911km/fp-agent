@@ -35,7 +35,6 @@ from playwright.sync_api import Page, expect
 pytestmark = pytest.mark.e2e
 
 PLUGIN = "quick-cmd"
-MANAGER = "protocol-draft"
 
 BTN = "#fpQcBtn"
 PALETTE = "#fpQcPalette"
@@ -58,26 +57,20 @@ def _isolated_addons_dir() -> Path:
 
 @pytest.fixture()
 def addons_installed(server):  # noqa: ARG001 —— 只要服务起来了，env 就一定是隔离那份
-    """把本机真实的 quick-cmd（含引导插件）复制进隔离数据目录。
+    """把本机真实的 quick-cmd（addon 包）复制进隔离数据目录。
 
     必须在 `server` 之后（同 price 用例）：服务按同一份 env 算插件目录路径，
-    清单每次请求现扫，页面加载时插件已在盘上即可。
+    清单每次请求现扫，页面加载时插件已在盘上即可。管理器面板是 webui 自己的
+    组件（features/addons.js），不再需要额外复制引导插件。
     """
     src_root = _real_addons_dir()
     dst_root = _isolated_addons_dir()
-    copied: list[str] = []
-    for name in (PLUGIN, MANAGER):
-        src = src_root / name
-        if not (src / "index.js").is_file():
-            continue
-        shutil.copytree(src, dst_root / name, dirs_exist_ok=True)
-        copied.append(name)
-
-    if PLUGIN not in copied:
+    src = src_root / PLUGIN
+    if not (src / "addon.json").is_file():
         pytest.skip(f"本机未安装插件 {PLUGIN}（{src_root / PLUGIN}）")
-    yield copied
-    for name in copied:
-        shutil.rmtree(dst_root / name, ignore_errors=True)
+    shutil.copytree(src, dst_root / PLUGIN, dirs_exist_ok=True)
+    yield [PLUGIN]
+    shutil.rmtree(dst_root / PLUGIN, ignore_errors=True)
 
 
 def _wait_ready(page: Page) -> None:
@@ -268,8 +261,6 @@ def test_appearance_comes_from_host_css(addons_installed, page):  # noqa: ARG001
 
 
 def test_toggle_off_removes_everything(addons_installed, page):  # noqa: ARG001
-    if MANAGER not in addons_installed:
-        pytest.skip(f"本机未安装引导插件 {MANAGER}，无菜单可点")
     _wait_ready(page)
     expect(page.locator(BTN)).to_be_visible()
 

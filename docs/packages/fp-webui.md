@@ -77,14 +77,23 @@ fp-webui --reload             # 开发用：uvicorn 热重载
   逐块填充、完成为实心，「已下载」是**本标签页内存态**（不探测磁盘），再点会完整重新下载并重播
   动画；上传停滞 120s（无进度事件）判为失败并放开闸门，别让一条死连接锁死发送
   （`features/upload.js`、`components/fileref.js`、`core/http.js:authXhr`）。
-- **客户端插件（addons，实验 · 暂行）** — 宿主**只出两个文件接口**，不建插件系统：`GET /api/addons`
-  列 `{DATA}/private/addons/` 下的文件夹，`GET /addons/<name>/<path>` 供插件静态资源（免鉴权、
-  扩展名白名单、realpath 防穿越、`no-cache`+ETag，改一行插件 F5 即生效）。清单拉取、已加载注册表、
-  下拉菜单、开关状态、样式全部由插件自己实现；`static/js/main.js` 末尾只有一行硬编码
-  `import('/addons/protocol-draft/index.js')` 且 `.catch` 只 warn——插件缺席/写坏不影响主应用。
-  开关语义 C：`deactivate()` 立即撤销 UI 与监听 + 写 `localStorage`，刷新后彻底不再 `import`。
-  **不并入 `ext` 资产体系**（`fp ext` 的审查/promote/share 全假设单文件 py，`ext_scanner` 只扫 `.py`，
-  塞进去等于「零扫描即通过」的假语义）。协议未定，见 `private/addons/protocol-draft/README.md`。
+- **客户端插件（addons）—— ext 资产类型 `addons`** — 位置 `{DATA}/{fetched,public,private}/addons/<name>/`，
+  三来源覆盖序 private > public > fetched，**归 `fp ext` 管**（`ext.py` 的 new/list/info/check/install/promote/share
+  全认它）。包 = `addon.json`（ext 兼容 JSON manifest，**无 version**）+ `client/`（ESM，导出
+  `activate(host)`/`deactivate(host)`）+ 可选 `server/`（Python 包，`__init__.py` 导出 `register(host)` 或
+  `rpc` 表）。**发现、加载、开关全是宿主的事**（`fp_webui/addons.py` + `static/js/features/addons.js`），
+  管理器面板内化为 webui 组件（顶栏 🧩，紧挨 `#themeBtn` 左侧）；`main.js` 的硬编码 import 已删，
+  登录后 `features/bootstrap.js:initApp()` 拉起宿主管理器（清单接口要 token，登录前拉会 401）。
+  接口三个：`GET /api/addons`（清单，含 `source/has_server/server_loaded/server_error`，坏包不隐藏）、
+  `POST /api/addons/<name>/rpc/<method>`（服务端能力桥，单一参数化入口 → 路由表恒定，404/400/500 分层，
+  addon 抛错不拖垮 webui）、`GET /addons/<name>/<path>`（`client/` 静态资源，免鉴权、扩展名白名单、
+  realpath 防穿越、`no-cache`+ETag；`server/` 的 `.py` 与包根 `addon.json` 取不到）。
+  **开关只在 `localStorage.fp_addons_enabled`**，服务端**没有状态文件**（代码即真相）：webui 启动即
+  全量加载 `server/` 部件、RPC 路由恒挂，开关只决定前端是否 activate/调用。toggle 即热
+  `deactivate()`/`activate()`，不用刷新；多标签靠 `storage` 事件同步。`client/` 改一行刷新即生效，
+  **`server/` 改动需重启 webui**。`deactivate()` 必须完整撤销（热开关反复调用，隐藏不拆=泄漏）。
+  `host` 面：客户端 `{name, manifest, call(method, params), asset(rel)}`；服务端
+  `{name, dir, manifest, portal, logger, rpc}`（`portal` 即 `fp_core.api` 唯一接口组）。
 - **快速命令面板已迁出为插件 `quick-cmd`** — 侧边栏 `⚡ 快速命令` 按钮、命令浮层、`Ctrl+/` 开合、
   方向键/Enter/Esc 键盘分支搬到 `{DATA}/private/addons/quick-cmd/`；**外观不自带**——插件元素直接用宿主的
   `.cmd-palette` / `.cmd-item` / `.sidebar-foot` 组件类名，样式仍由包内 `components.css` / `sidebar.css` 提供

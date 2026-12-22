@@ -168,6 +168,10 @@
   #fpPageLoading.fp-page-done {
     opacity: 0;
     visibility: hidden;
+    /* 淡出窗口（0.15s）内 opacity/visibility 仍在过渡，元素照样命中测试——
+       真正的点击会落在这一层上被吞掉（e2e 实测：登录后立刻点顶栏 🧩，
+       click.target 是 #fpPageLoading）。占位一旦开始退场就必须彻底让路。 */
+    pointer-events: none;
   }
 
   /* ═══ 打印隐藏（与 components.css print 规则同语义） ═══ */

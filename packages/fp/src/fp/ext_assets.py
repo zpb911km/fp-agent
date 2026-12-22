@@ -10,6 +10,7 @@
   commands/          命令模块（*.py）
   plugins/           Plugin 插件（*_plugin.py 或包）
   memory/            记忆（*.md）
+  addons/            webui 插件包（<name>/addon.json + client/ + server/）
 
 设计原则：本模块是纯路径层，不依赖 fp_core 的加载逻辑；
 仅复用 fp_core.platform_utils.get_data_dir（跨平台路径单一真相源）。
@@ -25,6 +26,7 @@ ASSET_LAYOUTS: dict[str, tuple[str, ...]] = {
     "commands": ("commands",),
     "plugins": ("plugins",),
     "memory": ("memory",),
+    "addons": ("addons",),
 }
 ASSET_TYPES: tuple[str, ...] = tuple(ASSET_LAYOUTS)
 
@@ -89,7 +91,9 @@ def detect_legacy() -> list[tuple[str, str]]:
     仅返回非空目录（空目录直接清理即可，无需迁移）。
     """
     found: list[tuple[str, str]] = []
-    for atype in ASSET_LAYOUTS:
+    # 遍历老布局表（LEGACY_LAYOUTS），不是现行 ASSET_LAYOUTS：
+    # 新类型（如 addons）从来没有老结构，查它只会 KeyError
+    for atype in LEGACY_LAYOUTS:
         d = legacy_dir(atype)
         if os.path.isdir(d) and os.listdir(d):
             found.append((atype, d))

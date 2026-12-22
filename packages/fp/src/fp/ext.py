@@ -38,6 +38,8 @@ from fp.ext_assets import (
 )
 from fp.ext_git import GitError, commit_all, ensure_repo, has_remote, run_git
 from fp.ext_manifest import (
+    ADDON_MANIFEST_NAME,
+    parse_addon_manifest,
     parse_fp_manifest,
     parse_memory_manifest,
     parse_tool_name,
@@ -140,7 +142,7 @@ def _find_main_file(d: str, atype: str) -> str | None:
     """在资产目录 d 中定位该类型的主文件（目录型资产）。
 
     规则与 cmd_init 一致：tools 取 *_plugin.py，commands 取非 _ 开头的 .py，
-    plugins 取 __init__.py，memory 取 .md。
+    plugins 取 __init__.py，addons 取 addon.json，memory 取 .md。
     """
     if not os.path.isdir(d):
         return None
@@ -156,6 +158,11 @@ def _find_main_file(d: str, atype: str) -> str | None:
         init = os.path.join(d, "__init__.py")
         if os.path.isfile(init):
             return init
+    elif atype == "addons":
+        # addon 包：清单 addon.json 即「主文件」（client/ server/ 是它的从属）
+        mf = os.path.join(d, ADDON_MANIFEST_NAME)
+        if os.path.isfile(mf):
+            return mf
     else:  # memory
         # 记忆资产永远是「叶子文件」，目录只是分类分组——类别目录不是资产。
         # 这里返回 None，调用方改走 _iter_memory_assets（<category>/<name>.md）。
@@ -291,16 +298,48 @@ def _asset_filepath(d: str, name: str, atype: str) -> str | None:
                     if parse_tool_name(p) == name:
                         return p
                 else:
-                    m = parse_fp_manifest(p) if p.endswith(".py") else parse_memory_manifest(p)
+                    m = _parse_manifest_file(p)
                     if m and m.get("name") == name:
                         return p
             elif os.path.isdir(p) and p != pdir:
                 main = _find_main_file(p, atype)
                 if main:
-                    m = parse_fp_manifest(main) if main.endswith(".py") else parse_memory_manifest(main)
+                    m = _parse_manifest_file(main)
                     if m and m.get("name") == name:
                         return main
     return None
+
+
+def _parse_manifest_file(path: str) -> dict[str, Any] | None:
+    """按文件形态分派 manifest 解析。
+
+    .py → __fp__（AST）；.md → 记忆 frontmatter；addon.json → addon 包 JSON 清单。
+    其余（未知扩展名）→ None。
+    """
+    if path.endswith(".py"):
+        return parse_fp_manifest(path)
+    if path.endswith(".md"):
+        return parse_memory_manifest(path)
+    if os.path.basename(path) == ADDON_MANIFEST_NAME:
+        return parse_addon_manifest(path)
+    return None
+
+
+def _asset_py_files(path: str) -> list[str]:
+    """资产本体下的全部 .py 文件（单文件资产 = 自身；包型资产 = 目录递归）。
+
+    静态扫描以 .py 为单位；addon 的服务端代码在 server/ 下，只扫清单文件
+    等于没扫（promote 隐私扫描 / share 代码检查都用它取扫描面）。
+    """
+    if os.path.isfile(path):
+        return [path] if path.endswith(".py") else []
+    out: list[str] = []
+    for root, dirs, files in os.walk(path):
+        dirs[:] = [d for d in dirs if d not in (".git", "__pycache__")]
+        for f in sorted(files):
+            if f.endswith(".py"):
+                out.append(os.path.join(root, f))
+    return out
 
 
 def _find_asset(name: str) -> tuple[str, str] | None:
@@ -462,7 +501,7 @@ def _scan_public_assets() -> list[_PublicAsset]:
             elif os.path.isdir(fpath):
                 main = _find_main_file(fpath, atype)
                 if main:
-                    manifest = parse_fp_manifest(main) if main.endswith(".py") else parse_memory_manifest(main)
+                    manifest = _parse_manifest_file(main)
                     name = manifest.get("name") if manifest else None
             assets.append({"atype": atype, "name": name, "path": fpath, "manifest": manifest})
     return assets
@@ -549,6 +588,23 @@ def _scan_repo_assets(staging: str) -> list[_RepoAsset]:
                 continue
             fpath = os.path.join(root, fname)
             rel = os.path.relpath(fpath, staging)
+            if fname == ADDON_MANIFEST_NAME:
+                # addon 包：清单在包根，资产本体 = 整个包目录（client/ server/ 随之落地）
+                m = parse_addon_manifest(fpath)
+                if not m or not m.get("name") or (m.get("type") and m.get("type") != "addons"):
+                    continue
+                name = str(m["name"])
+                key = f"addons/{name}"
+                if key in seen:
+                    continue
+                assets.append({
+                    "type": "addons",
+                    "name": name,
+                    "relpath": os.path.relpath(os.path.dirname(fpath), staging),
+                    "manifest": m,
+                })
+                seen.add(key)
+                continue
             if fname.endswith(".py"):
                 m = parse_fp_manifest(fpath)
                 if not m or m.get("type") not in ASSET_TYPES or not m.get("name"):
@@ -669,7 +725,8 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     print(f"   发现 {len(assets)} 个资产:" if assets else "   未发现带 __fp__ 协议声明的资产（仍可审查后手动 install）")
     for a in assets:
         m: dict[str, Any] = a["manifest"] or {}
-        print(f"   · {a['type']}/{a['name']} v{m.get('version', '?')} — {m.get('description', '')}")
+        ver = f" v{m['version']}" if m.get("version") else ""  # addon 清单没有 version
+        print(f"   · {a['type']}/{a['name']}{ver} — {m.get('description', '')}")
 
     print("\n── 静态扫描 ──")
     print(format_report(scan_directory(cast(str, staging))))
@@ -732,6 +789,13 @@ def _dir_has_extra_entries(d: str, main: str) -> bool:
 
 def _find_asset_in_staging(staging: str, atype: str, name: str) -> str | None:
     """在暂存区中按类型/名称定位资产本体（fallback：registry 无 relpath 时）。"""
+    if atype == "addons":
+        for root, _dirs, files in os.walk(staging):
+            if ADDON_MANIFEST_NAME in files:
+                m = parse_addon_manifest(root)
+                if m and m.get("name") == name:
+                    return root
+        return None
     for root, _dirs, files in os.walk(staging):
         if ".git" in root.split(os.sep):
             continue
@@ -832,7 +896,7 @@ def cmd_install(args: argparse.Namespace) -> int:
         # tools/commands/memory 的「纯包装目录」（仅含主文件，如本地目录源）
         # → 抽出主文件按单文件落地，保证自发现。
         main = _find_main_file(src_body, atype)
-        if atype != "plugins" and main and not _dir_has_extra_entries(src_body, main):
+        if atype not in ("plugins", "addons") and main and not _dir_has_extra_entries(src_body, main):
             dest = os.path.join(dest_root, _standard_asset_filename(atype, name) or os.path.basename(main))
             if os.path.exists(dest) and not args.force:
                 print(f"⚠️  已存在: {dest}")
@@ -854,7 +918,7 @@ def cmd_install(args: argparse.Namespace) -> int:
                     shutil.copytree(s, d, dirs_exist_ok=True)
                 else:
                     shutil.copy2(s, d)
-            if atype != "plugins":
+            if atype not in ("plugins", "addons"):
                 print(
                     f"⚠️  该资产为多文件目录型，{atype} 加载器当前只识别单文件，"
                     "安装后无法自动发现（多文件扩展属阶段二能力）。"
@@ -990,6 +1054,10 @@ def cmd_list(args: argparse.Namespace) -> int:
                     if m and m.get("name"):
                         base = e.rsplit(".", 1)[0]
                         display = f"{m['name']} ({e})" if m["name"] != base else base
+                elif atype == "addons":
+                    m = parse_addon_manifest(fpath)
+                    if m and m.get("name") and m["name"] != e:
+                        display = f"{m['name']} ({e})"
                 lines.append(f"  {atype}/{display}")
                 total += 1
         if lines:
@@ -1014,12 +1082,7 @@ def cmd_info(args: argparse.Namespace) -> int:
 
     print(f"📦 {_asset_display(source, atype, name)}")
     if fpath:
-        if os.path.isfile(fpath) and fpath.endswith(".py"):
-            m = parse_fp_manifest(fpath)
-        elif os.path.isfile(fpath) and fpath.endswith(".md"):
-            m = parse_memory_manifest(fpath)
-        else:
-            m = None
+        m = _parse_manifest_file(fpath) if os.path.isfile(fpath) else None
         if m:
             for k, v in m.items():
                 print(f"   {k}: {v}")
@@ -1219,6 +1282,9 @@ def cmd_check(args: argparse.Namespace) -> int:
                     or (fpath.endswith(".md") and parse_memory_manifest(fpath) is None)
                 ):
                     unmanaged.append(f"{source}/{atype}/{fname}")
+                elif atype == "addons" and os.path.isdir(fpath):
+                    if parse_addon_manifest(fpath) is None:
+                        unmanaged.append(f"{source}/{atype}/{fname}/")
                 elif os.path.isdir(fpath) and not any(
                     parse_fp_manifest(os.path.join(r, f))
                     for r, _d, fs in os.walk(fpath)
@@ -1377,6 +1443,44 @@ def cmd_new(args: argparse.Namespace) -> int:
             f.write("    def on_register(self, lifecycle):\n        pass\n\n")
             f.write("    def on_unregister(self):\n        pass\n")
         print(f"✅ 已生成: {pkg}")
+    elif atype == "addons":
+        pkg = os.path.join(dest_dir, safe_name)
+        if os.path.isdir(pkg):
+            print(f"❌ 已存在: {pkg}")
+            return 1
+        client = os.path.join(pkg, "client")
+        os.makedirs(client, exist_ok=True)
+        # 注意：**没有 version 字段** —— 代码即真相，addon 靠 git/仓库版本，
+        # 多一个手写版本号就是多一个会撒谎的真相。
+        addon_manifest = {
+            "schema": 1,
+            "name": safe_name,
+            "type": "addons",
+            "description": "",
+            "author": "",
+            "license": "GPL-3.0",
+            "title": safe_name,
+            "icon": "🧩",
+            "client": {"entry": "index.js"},
+        }
+        with open(os.path.join(pkg, ADDON_MANIFEST_NAME), "w", encoding="utf-8") as f:
+            json.dump(addon_manifest, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+        with open(os.path.join(client, "index.js"), "w", encoding="utf-8") as f:
+            f.write(
+                "/* " + safe_name + " — fp-webui addon 客户端入口\n"
+                "   契约：export activate(host) / deactivate(host)。\n"
+                "   副作用只写在 activate 里；deactivate 必须完整撤销（热开关会反复调用两者）。\n"
+                "   host = { name, manifest, call(method, params), asset(rel) }\n"
+                "     host.call  → POST /api/addons/<name>/rpc/<method>（服务端 addon 的 rpc 表）\n"
+                "     host.asset → /addons/<name>/<rel>（本包 client/ 下的静态资源 URL） */\n"
+                "export function activate(host) {\n"
+                "  void host;\n"
+                "}\n\n"
+                "export function deactivate() {}\n"
+            )
+        print(f"✅ 已生成: {pkg}")
+        print(f"   服务端能力（可选）：在 {pkg}/server/__init__.py 里 export register(host) / rpc 表")
     elif atype == "memory":
         # 记忆必须带分类：<category>/<name>（类别是目录，不是资产名的一部分文件）
         cat, _, leaf = name.partition("/") if "/" in name else ("", "", name)
@@ -1414,6 +1518,36 @@ def cmd_new(args: argparse.Namespace) -> int:
 
 def _init_asset_manifest(main_file: str, atype: str, name_hint: str) -> int:
     """为单个资产主文件补/校验 manifest，返回退出码（0=有效或已补）。"""
+    if atype == "addons":
+        # addon 包的清单是 JSON（addon.json），不是文件头 __fp__ / frontmatter
+        m = parse_addon_manifest(main_file)
+        if m:
+            issues = validate_manifest(m, atype)
+            if issues:
+                print("⚠️  manifest 存在问题：")
+                for i in issues:
+                    print(f"   · {i}")
+                return 1
+            print(f"✅ manifest 有效: {main_file}")
+            return 0
+        pkg = os.path.dirname(main_file) or "."
+        addon_manifest = {
+            "schema": 1,
+            "name": name_hint or os.path.basename(pkg),
+            "type": "addons",
+            # 无 version：代码即真相（addon 的版本由 git/仓库承担）
+            "description": "",
+            "author": "",
+            "license": "GPL-3.0",
+            "title": name_hint or os.path.basename(pkg),
+            "icon": "🧩",
+            "client": {"entry": "index.js"},
+        }
+        with open(main_file, "w", encoding="utf-8") as f:
+            json.dump(addon_manifest, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+        print(f"✅ 已生成 addon 清单: {main_file}")
+        return 0
     # 已存在 manifest → 校验
     m = parse_fp_manifest(main_file) if main_file.endswith(".py") else parse_memory_manifest(main_file)
     if m:
@@ -1517,6 +1651,8 @@ def cmd_init(args: argparse.Namespace) -> int:
 
     # 找主文件（目录型资产规则，与 _asset_filepath/_scan_public_assets 一致）
     main_file = _find_main_file(target, atype)
+    if main_file is None and atype == "addons" and os.path.isdir(target):
+        main_file = os.path.join(target, ADDON_MANIFEST_NAME)  # 缺清单 → init 补建
     if main_file is None:
         print(f"❌ 未找到 {atype} 主文件（{target}）")
         return 1
@@ -1564,10 +1700,10 @@ def cmd_promote(args: argparse.Namespace) -> int:
     print("── 隐私扫描 ──")
     hits: dict[str, list[Hit]] = {}
     for p in paths:
-        if os.path.isfile(p) and p.endswith(".py"):
-            hs = scan_file(p, scene="promote")
+        for pf in _asset_py_files(p):
+            hs = scan_file(pf, scene="promote")
             if hs:
-                hits[os.path.basename(p)] = hs
+                hits[os.path.basename(pf)] = hs
     if hits:
         print(format_report(hits))
         if not args.force:
@@ -1721,10 +1857,10 @@ def cmd_share(args: argparse.Namespace) -> int:
     else:
         scan_hits: dict[str, list[Hit]] = {}
         for a in assets:
-            if os.path.isfile(a["path"]) and a["path"].endswith(".py"):
-                hs = scan_file(a["path"], scene="promote")
+            for pf in _asset_py_files(a["path"]):
+                hs = scan_file(pf, scene="promote")
                 if hs:
-                    scan_hits[os.path.basename(a["path"])] = hs
+                    scan_hits[os.path.basename(pf)] = hs
         if scan_hits:
             print("❌ public 仓库存在静态扫描风险，拒绝发布（确认无泄露可 --force 强制）：")
             print(format_report(scan_hits))

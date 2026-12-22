@@ -19,6 +19,8 @@
 """
 
 import ast
+import json
+import os
 from typing import Any, cast
 
 FP_SCHEMA_VERSION = 1
@@ -164,3 +166,24 @@ def validate_manifest(manifest: dict[str, Any] | None, asset_type: str | None = 
     if asset_type and declared_type and declared_type != asset_type:
         issues.append(f"type 不符：manifest 声明 {declared_type!r}，期望 {asset_type!r}")
     return issues
+
+
+# ── addon 包：addon.json 协议（ext 兼容 JSON manifest） ─────────────
+
+# addon 包清单文件名（位于 <addon 目录>/addon.json）
+ADDON_MANIFEST_NAME = "addon.json"
+
+
+def parse_addon_manifest(path: str) -> dict[str, Any] | None:
+    """解析 addon 包的 addon.json（ext 兼容 JSON manifest）。
+
+    ``path`` 可以是 addon 目录或 addon.json 文件本身。
+    文件缺失 / JSON 非法 / 顶层不是 dict → None（调用方只降级不抛错）。
+    """
+    mpath = path if path.endswith(".json") else os.path.join(path, ADDON_MANIFEST_NAME)
+    try:
+        with open(mpath, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return cast(dict[str, Any], data) if isinstance(data, dict) else None

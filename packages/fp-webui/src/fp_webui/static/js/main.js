@@ -7,8 +7,9 @@
    靠猴补丁依赖 ui 先执行。改为 module 后由 import 图显式表达，
    module 天然 defer，DOM 已解析的前提仍然成立。
 
-   halo.js / proj.js 已迁移至 halo-proj addon，由 protocol-draft
-   面板加载（见文件末尾）。本入口顶层只面对 ui / app 两个入口。
+   halo.js / proj.js 已迁移至 halo-proj addon，由 webui 的 addon 宿主
+   管理器加载（features/addons.js，登录后由 initApp 拉起）。
+   本入口顶层只面对 ui / app 两个入口。
 
    import 顺序 = 原加载顺序，保持语义等价。
    ═══════════════════════════════════════════════════════════ */
@@ -96,16 +97,8 @@ window.__fp_test = {
   toolMetaLoaded: isLoaded
 };
 
-/* ── 客户端插件引导（实验 · 暂行）────────────────────────────
-   这里只做一件事：把 /addons/ 下的引导插件拉起来。
-   不发现、不管理、不开关任何插件——清单、菜单、开关状态全在插件
-   自己手里（协议还是草稿）。入口路径**硬编码**，因为还没有通用
-   发现规则；协议定稿前不打算在这里长出第二行逻辑。
-   失败只 warn：插件没装/没启动不能影响主应用。 */
-import('/addons/protocol-draft/index.js').catch(function (e) {
-  console.warn('[addons] 引导插件未加载（不影响主应用）:', e);
-});
-
-/* ── halo-proj addon 由 protocol-draft 面板加载 ──────────────
-   enabled_by_default: true，登录后自动 activate。
-   开关在面板里控制，直接驱动 halo 显隐。 */
+/* ── 客户端插件（addons）宿主管理器 ─────────────────────────
+   不再是「main.js 硬编码 import 某个引导插件」：发现/加载/开关全部
+   归宿主，面板也是 webui 自己的组件（features/addons.js）。
+   拉起时机在 features/bootstrap.js 的 initApp()——清单接口 /api/addons
+   要鉴权，登录前拉会 401。这里无需任何代码。 */

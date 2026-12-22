@@ -15,11 +15,8 @@
 from __future__ import annotations
 
 import json
-import os
 import re
-import shutil
 import urllib.request
-from pathlib import Path
 
 import pytest
 from playwright.sync_api import expect
@@ -246,26 +243,9 @@ def test_handle_tap_is_inert(page):
     assert fs == 0, f"短按热区污染了时间轴（{fs} 条 freeze 记录）"
 
 
-@pytest.fixture()
-def addon_btn(server):  # noqa: ARG001 —— 只要服务起来了，env 就一定是隔离那份
-    """主入口 #fpAddonBtn（顶栏 🧩）由 protocol-draft 引导插件注入——没装就 skip。
-
-    与 test_price_indicator_e2e.py 同一取舍：插件缺席是合法状态，不是页面 JS 问题。
-    必须在 page 之前实例化（签名顺序即装载顺序）：main.js 顶层静态 import
-    引导插件，页面加载那一刻它就得在位。
-    """
-    src_root = (
-        Path(os.environ.get("FP_TEST_REAL_DATA_DIR", "") or str(Path.home() / ".local" / "share" / "fp"))
-        / "private"
-        / "addons"
-    )
-    src = src_root / "protocol-draft"
-    if not (src / "index.js").is_file():
-        pytest.skip(f"本机未安装引导插件 protocol-draft（{src}），主入口无按钮可钉")
-    dst_root = Path(os.environ["XDG_DATA_HOME"]) / "fp" / "private" / "addons"
-    shutil.copytree(src, dst_root / "protocol-draft", dirs_exist_ok=True)
-    yield
-    shutil.rmtree(dst_root / "protocol-draft", ignore_errors=True)
+# 主入口 #fpAddonBtn（顶栏 🧩）现在由 **webui 自己的 addon 宿主管理器**
+# （features/addons.js，登录后 initApp 拉起）创建——不再依赖任何插件装在盘上，
+# 所以不需要「装引导插件」的 fixture：按钮恒在。
 
 
 # ── 主入口：顶栏 🧩（38×44，手指按得准）──────────────────────────
@@ -285,7 +265,7 @@ def _panel_open(page) -> bool:
     return page.evaluate("() => { const p = document.querySelector('.fp-addon-panel'); return !!p && !p.hidden; }")
 
 
-def test_long_press_addon_btn_enters_without_opening_panel(addon_btn, page):  # noqa: ARG001
+def test_long_press_addon_btn_enters_without_opening_panel(page):
     """长按 🧩 → 冻结 + 进指认；**顺手把插件面板打开**就是这条的回归点。
 
     🧩 本来是纯业务按钮（togglePanel）。长按成立后若不吞掉紧随的那次 click，
@@ -313,7 +293,7 @@ def test_long_press_addon_btn_enters_without_opening_panel(addon_btn, page):  # 
     assert not _panel_open(page), "退出模式时把面板一并打开了"
 
 
-def test_tap_addon_btn_still_opens_panel(addon_btn, page):  # noqa: ARG001
+def test_tap_addon_btn_still_opens_panel(page):
     """短按 🧩 仍走业务：面板开合、不进模式、时间轴不留 freeze 噪声。
 
     这是"把入口挂到业务按钮上"必须付的账：短按的语义一点都不能被长按吃掉。

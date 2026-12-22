@@ -29,7 +29,6 @@ BADGE = "#modelBadge"
 IND = "#fpDspBadge"
 STYLE = "#fp-dsp-style"
 PLUGIN = "deepseek-price"
-MANAGER = "protocol-draft"
 TZ8 = timezone(timedelta(hours=8))
 
 
@@ -47,13 +46,13 @@ def _isolated_addons_dir() -> Path:
 
 @pytest.fixture()
 def addons_installed(server):  # noqa: ARG001 —— 只要服务起来了，env 就一定是隔离那份
-    """把本机真实的范例插件（及引导插件）复制进隔离数据目录。"""
+    """把本机真实的范例插件（addon 包）复制进隔离数据目录。"""
     src_root = _real_addons_dir()
     dst_root = _isolated_addons_dir()
     copied: list[str] = []
-    for name in (PLUGIN, MANAGER):
+    for name in (PLUGIN,):
         src = src_root / name
-        if not (src / "index.js").is_file():
+        if not (src / "addon.json").is_file():
             continue
         shutil.copytree(src, dst_root / name, dirs_exist_ok=True)
         copied.append(name)
@@ -168,8 +167,6 @@ def test_indicator_reports_missing_holiday_year(addons_installed, page):  # noqa
 
 
 def test_toggle_off_removes_indicator_and_style(addons_installed, page):  # noqa: ARG001
-    if MANAGER not in addons_installed:
-        pytest.skip(f"本机未安装引导插件 {MANAGER}，无菜单可点")
     _wait_ready(page)
     _set_badge(page, "deepseek-flash")
     expect(page.locator(IND)).to_be_visible()

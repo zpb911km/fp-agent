@@ -10,6 +10,7 @@ import { fetchToolMeta, toolCardCount } from '../core/toolmeta.js';
 import { LoadingState } from '../core/spinner.js';
 import { startHealthPoll } from './healthpoll.js';
 import { bindTouchScroll } from '../components/scroll.js';
+import { initAddons } from './addons.js';
 
 // ── 初始化与登录流程 ──
 
@@ -39,6 +40,10 @@ export function initApp() {
   fetchToolMeta().then(function (ok) {
     if (ok) console.info('[ToolMeta] 工具卡元信息已加载:', toolCardCount(), '个');
   });
+  // 客户端插件（addons）：清单 /api/addons 同样要鉴权，故在这里（登录后
+  // 唯一入口）拉起宿主管理器。它自己发现三来源、按 localStorage 开关
+  // 逐个 import client/ 并 activate；失败只记在面板里，绝不影响主应用。
+  try { initAddons(); } catch (e) { console.warn('[addons] 宿主管理器启动失败:', e); }
   // 安卓手势仲裁兜底：聚焦输入框里手指竖拖会被判成拖光标/扩选区，
   // 原生滚动不启动（详见 components/scroll.js · bindTouchScroll）。
   bindTouchScroll(inputEl);
