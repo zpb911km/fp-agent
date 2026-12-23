@@ -117,3 +117,5 @@ Windows 上工具执行**强制使用 Git Bash**（`fp_core/platform_utils.py` �
 ## License
 
 MIT，见仓库根 [LICENSE](../../LICENSE)。
+
+> 说明：`/model` 已收归内置命令（原为 `public/commands` 扩展），终端侧命令清单不变（仍是 17 个斜杠命令 = 15 内置 + `/sc`、`/task`）。
