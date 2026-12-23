@@ -22,6 +22,10 @@ def _make_clean_agent():
 
     agent = Agent(enable_log=False)
     agent.lifecycle.unregister(LifecycleHook.ON_TOOL_CALL, "tool_audit_on_tool_call")
+    # task_system 会在 ON_BEFORE_LLM_CALL 往末条 user 消息追加 `[task] …` 提醒；
+    # 本文件断言「用户消息原文」，跑测试的机器上若真有活跃任务就会红 ——
+    # 那不是回归而是别处的真实状态，故这里把它摘掉（测试要 hermetic）。
+    agent.lifecycle.unregister(LifecycleHook.ON_BEFORE_LLM_CALL, "task_system_before_call")
     return agent
 
 

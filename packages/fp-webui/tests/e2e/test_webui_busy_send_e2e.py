@@ -29,6 +29,10 @@ def _login(browser, server, **ctx_kwargs):
     pg.fill("#authInput", server.token)
     pg.click("#authBtn")
     expect(pg.locator("#authOverlay")).to_be_hidden(timeout=20000)
+    # 连上 ws 后的「视图核对完毕」（html[data-fp-restore="done"]）之前，快照/历史落地会
+    # 整体重建视图（clearUI）—— 不等这个信号就注入/断言，内容会被随后的重建抹掉，
+    # 表现为「明明渲染了却查不到元素」（conftest 的 page fixture 早已等它，这里是同一坑）。
+    expect(pg.locator('html[data-fp-restore="done"]')).to_have_count(1, timeout=20000)
     return ctx, pg
 
 
