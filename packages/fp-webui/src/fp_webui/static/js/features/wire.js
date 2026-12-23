@@ -5,6 +5,7 @@
 
 import { ws, statusEl, sessionLabel, modelBadge, inputEl, sessionId, messagesEl, clearUI, addSystemMessage, setProcessing, startStreamRound, showThinking, streamThinkToken, streamContentChunk, removeThinking, finalizeStreamRound, finalizeStreamRoundForDone, addAssistantMessage, ensureToolContainer, addToolCall, addToolResult, addServerToolCall, addServerToolResult, appendCitations, extractCitations, addQueuedMessage, consumeQueuedBubble, addUserMessage, setLastGroupEl, setPendingBacktrack, setPendingHistoryRefresh, endStreamTurn, setLiveMsgIndex, setSessionId, updateStatusBar, setSb, getOrCreateMsgGroup, scrollToBottom, showError } from '../ui.js';
 import { on, dispatch } from '../core/events.js';
+import { notifyAddonEvent, notifyCoreEvent } from './addons.js';
 import { store } from '../core/store.js';
 import { showAskCard, clearAskCard } from './ask.js';
 import { flushPendingHistoryRefresh, fetchSessionHistory, fetchLiveSnapshot, markRestore, snapshotCovers, clearSnapshotCoverage } from './history.js';
@@ -446,6 +447,20 @@ on('say', function (data) {
 // 等提示全部看不见。走系统消息通道（与 info 的助手气泡区分开）。
 
   addAssistantMessage(data.content);
+});
+
+on('model_changed', function (data) {
+  // 内核换模型后广播（model_ops.switch_model → ON_MODEL_CHANGED）。以前没有这个事件，
+  // 徽章只能靠 healthpoll 5s 轮询兜底 —— 现在立刻改，轮询仍留作断线兜底。
+  if (data && data.model && modelBadge && modelBadge.textContent !== data.model) {
+    modelBadge.textContent = data.model;
+  }
+  notifyCoreEvent('model_changed', data);   // 订阅了它的 addon 也一起收到
+});
+
+on('addon_event', function (data) {
+  // addon 服务端 host.emit(...) 的广播帧：只发给订阅了该 (addon, event) 的前端 addon
+  notifyAddonEvent(data);
 });
 
 // ── e2e 测试接缝 ────────────────────────────────────────

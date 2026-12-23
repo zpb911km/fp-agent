@@ -28,9 +28,13 @@ webui 不碰 core）。包布局::
   · 因此 webui 启动即加载全部 server 部件、RPC 路由恒挂；开关只决定前端是否
     activate / 是否调用，不改变服务端可见性
   · 单一通用 RPC 入口 ``/api/addons/{name}/rpc/{method}``：路由表恒定（不需要卸载路由）
+  · 服务端 → 前端推送：``host.emit(event, payload)`` 经 EventBus 扇出成一条
+    ``{"type": "addon_event", "addon": <name>, "event": ..., "payload": ...}``；
+    前端 ``host.on(event, cb)`` 订阅（多订阅者，互不覆盖）
   · 三来源是覆盖序：private > public > fetched（同名取高优先级那份）
 
-新增/改动 **server/** 代码需重启 webui 生效；client/ 改一行刷新即可（no-cache + ETag）。
+server/ 代码改动**自动热重载**（mtime 判据，下一次 RPC 时生效；也可 POST /api/addons/{name}/reload）；
+client/ 改一行刷新即可（no-cache + ETag）。
 """
 
 from __future__ import annotations
@@ -117,6 +121,24 @@ class AddonHost:
     logger: Any = field(default_factory=get_logger)
     rpc: dict[str, Callable[..., Any]] = field(default_factory=dict[str, Callable[..., Any]])
 
+    async def emit(self, event: str, payload: dict[str, Any] | None = None) -> None:
+        """向所有已连前端广播一条本 addon 的事件（server → client 的唯一通道）。
+
+        走 portal.events（与 llm_start / tool_call 同一条总线）→ 每个 WS 连接各自
+        订阅 → 浏览器 ``host.on(event, cb)``。前端据 ``addon`` 字段分发给对应 addon。
+
+        形状：``{"type": "addon_event", "addon": <name>, "event": <event>, "payload": {...}}``
+        """
+        bus = getattr(self.portal, "events", None)
+        if bus is None:  # 极端情况（portal 未就绪）：宁可丢事件也不炸 addon
+            return
+        await bus.publish({
+            "type": "addon_event",
+            "addon": self.name,
+            "event": str(event),
+            "payload": payload or {},
+        })
+
 
 @dataclass
 class _ServerRec:
@@ -128,6 +150,22 @@ class _ServerRec:
 _SERVER: dict[str, _ServerRec] = {}
 _SERVER_ERRORS: dict[str, str] = {}
 _LOADED_SNAPSHOT: dict[str, str] = {}  # name → 已加载的包目录（防重复 import）
+_SERVER_MTIME: dict[str, float] = {}  # name → 加载时 server/ 里最新文件的 mtime（热重载判据）
+
+
+def _server_mtime(pkg_dir: str) -> float:
+    """server/ 目录里最新 .py 文件的 mtime（无 server → 0）。改文件即变。"""
+    root_dir = os.path.join(pkg_dir, "server")
+    newest = 0.0
+    for cur, _dirs, files in os.walk(root_dir):
+        for fn in files:
+            if not fn.endswith(".py"):
+                continue
+            try:
+                newest = max(newest, os.stat(os.path.join(cur, fn)).st_mtime)
+            except OSError:
+                continue
+    return newest
 
 
 def _ensure_pkg_root() -> None:
@@ -163,12 +201,55 @@ def _import_server_pkg(name: str, pkg_dir: str) -> Any:
     return module
 
 
-def _load_one(name: str, pkg_dir: str, manifest: dict[str, Any]) -> None:
-    """加载单个 addon 的 server 部件（失败只记错，绝不让 webui 起不来）。"""
-    if name in _SERVER or _LOADED_SNAPSHOT.get(name) == pkg_dir:
+def _forget_module(name: str) -> None:
+    """把 fp_webui_addons.<name> 及其子模块从 sys.modules 清掉（重载前置）。"""
+    prefix = f"{_PKG_ROOT}.{name}"
+    for mod_name in [m for m in sys.modules if m == prefix or m.startswith(prefix + ".")]:
+        sys.modules.pop(mod_name, None)
+
+
+def server_error(name: str) -> str | None:
+    """某个 addon 最近一次 server 部件加载/重载失败的原因（无错 → None）。"""
+    return _SERVER_ERRORS.get(name)
+
+
+def reload_server(name: str) -> bool:
+    """重载某个 addon 的 server 部件（改 server/*.py 后不必重启 webui）。
+
+    失败只记 ``server_error`` 并返回 False，不影响 webui 与其它 addon。
+    """
+    pkg_dir = _LOADED_SNAPSHOT.get(name)
+    if not pkg_dir or not os.path.isfile(os.path.join(pkg_dir, "server", "__init__.py")):
+        return False
+    manifest = _read_manifest(pkg_dir) or {}
+    _SERVER.pop(name, None)
+    _load_one(name, pkg_dir, manifest, force=True)
+    return name in _SERVER
+
+
+def _maybe_hot_reload(name: str) -> None:
+    """server/ 里的 .py 改过 → 自动重载（mtime 判据；stat 失败就跳过）。"""
+    rec = _SERVER.get(name)
+    pkg_dir = _LOADED_SNAPSHOT.get(name)
+    if rec is None or not pkg_dir:
+        return
+    cur = _server_mtime(pkg_dir)
+    if cur > _SERVER_MTIME.get(name, 0.0):
+        get_logger().info(f"[addons] {name} server/ 有改动 → 热重载")
+        reload_server(name)
+
+
+def _load_one(name: str, pkg_dir: str, manifest: dict[str, Any], *, force: bool = False) -> None:
+    """加载单个 addon 的 server 部件（失败只记错，绝不让 webui 起不来）。
+
+    ``force=True`` 用于热重载：先清 sys.modules 里的旧模块再重新导入。
+    """
+    if not force and (name in _SERVER or _LOADED_SNAPSHOT.get(name) == pkg_dir):
         return
     _LOADED_SNAPSHOT[name] = pkg_dir
     _SERVER_ERRORS.pop(name, None)
+    if force:
+        _forget_module(name)
     try:
         module = _import_server_pkg(name, pkg_dir)
         host = AddonHost(name=name, dir=pkg_dir, manifest=manifest)
@@ -181,6 +262,7 @@ def _load_one(name: str, pkg_dir: str, manifest: dict[str, Any]) -> None:
             register(host)
         rpc.update(host.rpc)  # register() 里注册的方法（后写覆盖 export 表）
         _SERVER[name] = _ServerRec(host=host, module=module, rpc=rpc)
+        _SERVER_MTIME[name] = _server_mtime(pkg_dir)
     except Exception as exc:  # noqa: BLE001 — 任何一个 addon 炸了都不能拖垮 webui
         _SERVER_ERRORS[name] = f"{type(exc).__name__}: {exc}"
         get_logger().warning(f"[addons] server 部件加载失败 {name}: {exc}\n{traceback.format_exc()}")
@@ -266,6 +348,7 @@ async def call_rpc(name: str, method: str, params: Any = None) -> Any:
 
     ``params`` 来自 JSON body（类型不可信），故运行时校验必须是对象。
     """
+    _maybe_hot_reload(name)
     rec = _SERVER.get(name)
     if rec is None:
         raise AddonRpcNotFoundError(f"addon 无 server 部件或未加载: {name}")

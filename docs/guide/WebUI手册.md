@@ -719,7 +719,7 @@ addon 包用 `fp ext list` / `info` / `check` 查看。
   热开关不需要卸载路由）；开关只决定前端是否 activate / 是否调用。
 - 开关是**热**的：toggle → 立即 `deactivate()` / `activate()`，不用刷新。
 - 多标签页同步靠 `window` 的 `storage` 事件（不再靠刷新）。
-- 不对称：`client/` 改一行刷新即生效；**新增/改动 `server/` 要重启 webui**。
+- `client/` 改一行刷新即生效；`server/` 改动**自动热重载**（mtime 判据，下一次 RPC 生效，也可 `POST /api/addons/{name}/reload` 显式触发）。
 
 **契约**：客户端 `host` = `{ name, manifest, call(method, params), asset(rel) }`，
 `host.call('models.switch', {kid})` → `POST /api/addons/<name>/rpc/models.switch`；

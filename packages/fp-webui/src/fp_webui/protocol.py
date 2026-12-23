@@ -375,6 +375,32 @@ EVENTS: list[dict[str, Any]] = [
         ],
         "emitter": "main.py:264/671",
     },
+    {
+        "type": "model_changed",
+        "direction": S2C,
+        "channel": CH_LIFECYCLE,
+        "status": "active",
+        "desc": "运行中模型已切换（内核 model_ops.switch_model → ON_MODEL_CHANGED → EventBridge）。",
+        "fields": [
+            _f("kid", "str", "激活项 id（provider/model）"),
+            _f("provider", "str", "供应商名"),
+            _f("model", "str", "模型名"),
+        ],
+        "emitter": "events.py: EventBridge._on_model_changed",
+    },
+    {
+        "type": "addon_event",
+        "direction": S2C,
+        "channel": CH_LIFECYCLE,
+        "status": "active",
+        "desc": "addon 服务端部件广播的事件（host.emit）；前端 host.on(event, cb) 按 addon+event 分发。",
+        "fields": [
+            _f("addon", "str", "addon 名（目录名）"),
+            _f("event", "str", "事件名（addon 自定义）"),
+            _f("payload", "object", "事件载荷"),
+        ],
+        "emitter": "addons.py: AddonHost.emit",
+    },
     # ── 死分支（前端有 case，后端从无发送点）────────────────
     {
         "type": "hint",

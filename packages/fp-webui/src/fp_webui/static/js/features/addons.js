@@ -194,7 +194,7 @@ function ensurePanel() {
   p.setAttribute('aria-label', '插件');
   p.innerHTML = '<div class="fp-addon-head">插件<span class="fp-addon-tag">addons</span></div>'
     + '<div class="fp-addon-list"></div>'
-    + '<div class="fp-addon-foot">开关即时生效（前端热卸载）· 服务端代码改动需重启 webui</div>';
+    + '<div class="fp-addon-foot">开关即时生效（前端热卸载）· 服务端代码改动自动热重载</div>';
   document.body.appendChild(p);
   state.panel = p;
   return p;
@@ -235,6 +235,57 @@ function bindGlobalClose() {
   window.addEventListener('resize', placePanel);
 }
 
+/* ── server → client 推送（host.on 的订阅表） ─────────────── */
+// addon 订阅的事件名两类都收：
+//   · 自己服务端 host.emit(name, payload) 发的 addon 事件（addon_event 帧）
+//   · core WS 事件（如 model_changed）—— 由 wire.js 转发进来
+// 订阅表由宿主持有：**deactivate / 关闭开关时整包清掉**，不让热开关漏监听。
+const subs = new Map(); // addonName -> Map(eventName -> Set<cb>)
+
+function _subSet(name, event, create) {
+  let m = subs.get(name);
+  if (!m) {
+    if (!create) return null;
+    m = new Map();
+    subs.set(name, m);
+  }
+  let set = m.get(event);
+  if (!set && create) {
+    set = new Set();
+    m.set(event, set);
+  }
+  return set || null;
+}
+
+function clearSubs(name) {
+  subs.delete(name);
+}
+
+/** addon_event 帧的派发（wire.js 收到 addon_event 时调）。 */
+export function notifyAddonEvent(data) {
+  if (!data) return;
+  const set = _subSet(data.addon, data.event, false);
+  if (!set) return;
+  set.forEach(function (cb) {
+    try { cb(data.payload || {}, data); } catch (e) {
+      console.error('[addons] ' + data.addon + '.' + data.event + ' 订阅者出错:', e);
+    }
+  });
+}
+
+/** core WS 事件的派发（wire.js 的 handler 里调，让 addon 能订阅 model_changed 之类）。 */
+export function notifyCoreEvent(type, data) {
+  subs.forEach(function (m, name) {
+    const set = m.get(type);
+    if (!set) return;
+    set.forEach(function (cb) {
+      try { cb(data, { addon: name, event: type, payload: data }); } catch (e) {
+        console.error('[addons] ' + name + ' 订阅 ' + type + ' 出错:', e);
+      }
+    });
+  });
+}
+
 /* ── 给 addon 的 host 面 ─────────────────────────────────── */
 
 /** 服务端能力桥：host.call('models.switch', {kid}) → POST /api/addons/<name>/rpc/<method>。 */
@@ -263,6 +314,16 @@ function makeHost(entry) {
     },
     /** 本包 client/ 下的静态资源 URL（manifest 里 icon 这类相对路径用）。 */
     asset: function (rel) { return assetURL(name, rel); },
+    /**
+     * 订阅事件（服务端 host.emit 的 addon 事件，或 core WS 事件如 model_changed）。
+     * 返回退订函数；deactivate / 关开关时宿主也会整包清掉，不漏监听。
+     */
+    on: function (event, cb) {
+      if (typeof cb !== 'function') return function () {};
+      const set = _subSet(name, String(event), true);
+      set.add(cb);
+      return function off() { set.delete(cb); };
+    },
   };
 }
 
@@ -330,6 +391,7 @@ async function applyEnabled(name, on) {
       state.errors.set(name, 'deactivate: ' + ((e && e.message) || e));
     }
     rec.active = false;
+    clearSubs(name);   // 关掉就退订：热开关反复拨也不该攒监听
   }
 }
 

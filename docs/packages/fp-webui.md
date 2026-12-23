@@ -91,7 +91,7 @@ fp-webui --reload             # 开发用：uvicorn 热重载
   **开关只在 `localStorage.fp_addons_enabled`**，服务端**没有状态文件**（代码即真相）：webui 启动即
   全量加载 `server/` 部件、RPC 路由恒挂，开关只决定前端是否 activate/调用。toggle 即热
   `deactivate()`/`activate()`，不用刷新；多标签靠 `storage` 事件同步。`client/` 改一行刷新即生效，
-  **`server/` 改动需重启 webui**。`deactivate()` 必须完整撤销（热开关反复调用，隐藏不拆=泄漏）。
+  **`server/` 改动自动热重载**（mtime 判据，下一次 RPC 生效；也可 `POST /api/addons/{name}/reload`）。`deactivate()` 必须完整撤销（热开关反复调用，隐藏不拆=泄漏）。
   `host` 面：客户端 `{name, manifest, call(method, params), asset(rel)}`；服务端
   `{name, dir, manifest, portal, logger, rpc}`（`portal` 即 `fp_core.api` 唯一接口组）。
 - **快速命令面板已迁出为插件 `quick-cmd`** — 侧边栏 `⚡ 快速命令` 按钮、命令浮层、`Ctrl+/` 开合、
@@ -186,7 +186,7 @@ REST 走 `Authorization: Bearer <token>`（`/api/auth`、`/api/health` 白名单
 WebSocket `ws://host:port/ws/chat?token=<token>&seq=<int>&run_id=<str>`：
 
 - 客户端 → 服务端：`message`（`{type,content}`，运行中自动转 `submit` 入队）、`cancel`、`ping`
-- 服务端 → 客户端（全表 34 个 type，单一事实源 `fp_webui/protocol.py`；主要项）：
+- 服务端 → 客户端（全表 36 个 type，单一事实源 `fp_webui/protocol.py`；主要项）：
   - 连接：`connected`（含 `sub_id`/`run_id`/`seq`/`replay`/`resync`/`replay_base`/`live`/`processing`/`pending_ask`）、`ping`/`pong`
   - 前端自产（不经网络，登记在 `protocol.py` 的 `local` 方向）：`live_resync`（seq 断档 → 重取在途快照）
   - 流式：`llm_start`、`thinking_content`、`chunk`、`stream_end`、`llm_end`（含 `annotations` 引用区间）、`info`、`warning`
@@ -201,6 +201,9 @@ WebSocket `ws://host:port/ws/chat?token=<token>&seq=<int>&run_id=<str>`：
     「磁盘上有、页面上没有」——表现为当场看得见、一刷新就丢）
   - 交互：`ask`（schema v2：version/ask_id/prompt/options/suggest）、`user_message`、`queued`、`queue_error`
   - 轮次与生命周期：`done`、`cancelled`、`error`、`reload`、`reload_done`、`shutdown`
+  - 模型与 addon：`model_changed`（内核换模型后广播：`kid`/`provider`/`model`，前端据此刷徽章，
+    healthpoll 仍留作断线兜底）、`addon_event`（addon 服务端 `host.emit(event, payload)` 的帧，
+    前端 `host.on(event, cb)` 按 `addon`+`event` 分发）
 
 事件表冻结为**只做加法**：新增事件须同时更新 `protocol.py`、前端 handler 与契约测试，
 未知 type 走通用卡而非静默丢弃。

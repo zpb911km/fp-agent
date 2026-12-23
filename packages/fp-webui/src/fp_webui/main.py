@@ -489,36 +489,41 @@ async def access_log_middleware(request: Request, call_next: Callable[[Request],
 # 4. REST API 端点
 # ════════════════════════════════════════════════════════════
 
-# ── 简单限流：每 IP 每 10 秒最多 5 次尝试 ──────────
+# ── 简单限流：每 IP 每 10 秒最多 5 次**失败**尝试 ──────────
+# 只记失败：成功登录不计入配额 —— 否则连着刷新几次页面（每次刷新都要 POST
+# /api/auth）就把自己锁死了，e2e 套件里 20+ 个用例连续登录必撞 429（实测根因）。
 _AUTH_LIMIT_WINDOW = 10  # 窗口秒数
-_AUTH_LIMIT_MAX = 5  # 窗口内最大尝试次数
-_auth_attempts: dict[str, list[float]] = {}  # ip → [时间戳列表]
+_AUTH_LIMIT_MAX = int(os.environ.get("FP_WEBUI_AUTH_LIMIT_MAX", "5"))  # 窗口内最大失败次数
+_auth_attempts: dict[str, list[float]] = {}  # ip → [失败时间戳列表]
 
 
 def _check_auth_rate_limit(client_ip: str) -> None:
-    """检查客户端认证频率，超限则抛 429"""
+    """失败次数超限 → 抛 429（暴力破解防护；成功登录不占配额）。"""
     now = time.time()
     window_start = now - _AUTH_LIMIT_WINDOW
-    records = _auth_attempts.get(client_ip, [])
-    # 清理过期记录
-    records = [t for t in records if t > window_start]
+    records = [t for t in _auth_attempts.get(client_ip, []) if t > window_start]
+    _auth_attempts[client_ip] = records
     if len(records) >= _AUTH_LIMIT_MAX:
         raise HTTPException(
             status_code=429,
             detail="认证尝试过于频繁，请稍后再试",
         )
-    records.append(now)
-    _auth_attempts[client_ip] = records
+
+
+def _record_auth_failure(client_ip: str) -> None:
+    """记一次失败尝试（限流判据）。"""
+    _auth_attempts.setdefault(client_ip, []).append(time.time())
 
 
 @app.post("/api/auth")
 async def auth_login(request: Request, body: dict[str, Any]) -> dict[str, Any]:
-    """验证 Token 并登录（每 IP 限频）"""
+    """验证 Token 并登录（失败次数每 IP 限频）"""
     client_ip = request.client.host if request.client else request.headers.get("x-forwarded-for", "unknown")
     _check_auth_rate_limit(client_ip)
     token = body.get("token", "").strip()
     if secrets.compare_digest(token, _WEBUI_TOKEN):
         return {"status": "ok", "message": "验证通过"}
+    _record_auth_failure(client_ip)
     raise HTTPException(status_code=401, detail="Token 无效")
 
 
@@ -1900,7 +1905,8 @@ _ADDON_MIME: dict[str, str] = {
     ".ttf": "font/ttf",
 }
 
-# 服务端部件在进程启动时全量加载（新增/改动 server 代码需重启 webui 生效）。
+# 服务端部件在进程启动时全量加载；之后改 server/*.py 自动热重载（mtime 判据，
+# 见 addons._maybe_hot_reload），也可显式 POST /api/addons/{name}/reload。
 addons.load_server_addons()
 
 
@@ -1908,6 +1914,13 @@ addons.load_server_addons()
 async def list_addons() -> dict[str, Any]:
     """列出 addon 包（只读磁盘；不持有任何开关状态）。"""
     return {"addons": addons.discover()}
+
+
+@app.post("/api/addons/{name}/reload")
+async def addon_reload(name: str) -> dict[str, Any]:
+    """显式重载某个 addon 的 server 部件（清 sys.modules 后重新导入）。"""
+    ok = addons.reload_server(name)
+    return {"ok": ok, "server_loaded": ok, "server_error": addons.server_error(name)}
 
 
 @app.post("/api/addons/{name}/rpc/{method}")
