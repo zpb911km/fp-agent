@@ -201,3 +201,5 @@ $ {"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}
 ## License
 
 MIT，见仓库根 [LICENSE](../../LICENSE)。
+
+> 说明：模型切换走 `portal.run.set_model(kid)`（内核能力），失败原因由内核返回（如「本轮还在跑」）。

@@ -164,6 +164,7 @@ class _FakePortal:
         plugins: Any = None,
         commands: dict[str, Any] | None = None,
         on_command: Any = None,
+        on_set_model: Any = None,
     ):
         self.ctl = type("Ctl", (), {})()
         self.ctl.sessions = sessions  # type: ignore[attr-defined]
@@ -185,6 +186,16 @@ class _FakePortal:
             return True, ""
 
         run.command = _command
+        # 模型切换：内核入口 portal.run.set_model(kid)（不再拼 /model 命令文本）
+        run.set_model_calls = []
+
+        async def _set_model(kid: str) -> dict[str, Any]:
+            run.set_model_calls.append(kid)
+            if on_set_model is not None:
+                return on_set_model(kid)
+            return {"ok": True, "kid": kid}
+
+        run.set_model = _set_model
 
 
 # ── ToolKind：schema 枚举硬约束 ──────────────────────
@@ -1628,7 +1639,7 @@ async def test_set_config_option_rejects_unknown_config_id(srv: ACPServer, monke
                 "value": "p2/m1",
             })
         assert ei.value.code == -32602
-    assert portal_stub.run.command_calls == [], "参数非法时不得执行任何命令"
+    assert portal_stub.run.set_model_calls == [], "参数非法时不得执行任何切换"
 
 
 @pytest.mark.asyncio
@@ -1657,37 +1668,38 @@ async def test_set_config_option_rejects_unknown_model(srv: ACPServer, monkeypat
     with pytest.raises(_ACPRPCError) as ei:
         await srv._handle_session_set_config_option({"sessionId": "sess_test", "configId": "model", "value": "p9/nope"})
     assert ei.value.code == -32602
-    assert portal_stub.run.command_calls == []
+    assert portal_stub.run.set_model_calls == []
 
 
 @pytest.mark.asyncio
-async def test_set_config_option_requires_model_command(srv: ACPServer, monkeypatch: Any, llm_cfg: Any):
-    """切换语义只在 /model 扩展里；扩展缺失时**明确报错**，不能让用户以为切成功了。
+async def test_set_config_option_surfaces_kernel_switch_error(srv: ACPServer, monkeypatch: Any, llm_cfg: Any):
+    """内核拒绝切换（如本轮在跑）→ 明确报错，且不得改动激活模型。
 
-    断言「压根没尝试执行」而不只是「报错了」：否则与
-    `test_set_config_option_verifies_observable_state_not_output_text` 撞成同一症状
-    （命令跑了、状态没变），这条就杀不掉「缺命令时仍然硬执行」的变异。
+    换模型已收归内核（portal.run.set_model），不再依赖 /model 扩展资产：
+    失败原因由内核给（res["error"]），ACP 只负责转成 JSON-RPC 错误。
     """
-    portal_stub = _FakePortal(_FakeSessions(), commands={})
+    portal_stub = _FakePortal(
+        _FakeSessions(),
+        on_set_model=lambda _kid: {"ok": False, "error": "本轮还在跑 —— 切模型要等这一轮结束（命令不排队）"},
+    )
     monkeypatch.setattr(srv_mod, "portal", portal_stub)
     srv._sessions["sess_test"] = srv_mod._SessionState(sid="sess_test", cwd="/tmp")
     with pytest.raises(_ACPRPCError) as ei:
         await srv._handle_session_set_config_option({"sessionId": "sess_test", "configId": "model", "value": "p2/m1"})
     assert ei.value.code == -32603
-    assert "未安装" in ei.value.message, "要让用户知道是扩展缺失，而不是模型切换失败"
-    assert portal_stub.run.command_calls == [], "未安装时不得凭空调用命令层"
+    assert "本轮还在跑" in ei.value.message
     assert llm_cfg.LLM_ACTIVE_ID == "p1/m1", "失败路径不得改动激活模型"
 
 
 @pytest.mark.asyncio
-async def test_set_config_option_delegates_to_model_command(srv: ACPServer, monkeypatch: Any, llm_cfg: Any):
-    """切换委托命令层（唯一的真相），响应回**完整** configOptions。"""
+async def test_set_config_option_delegates_to_kernel_set_model(srv: ACPServer, monkeypatch: Any, llm_cfg: Any):
+    """切换走内核入口 portal.run.set_model（唯一的真相），响应回**完整** configOptions。"""
 
-    def _on_command(text: str) -> tuple[bool, str]:
-        llm_cfg.LLM_ACTIVE_ID = text.split()[1]
-        return True, "已切换"
+    def _on_set_model(kid: str) -> dict[str, Any]:
+        llm_cfg.LLM_ACTIVE_ID = kid
+        return {"ok": True, "kid": kid}
 
-    portal_stub = _FakePortal(_FakeSessions(), commands={"model": object()}, on_command=_on_command)
+    portal_stub = _FakePortal(_FakeSessions(), on_set_model=_on_set_model)
     monkeypatch.setattr(srv_mod, "portal", portal_stub)
     srv._sessions["sess_test"] = srv_mod._SessionState(sid="sess_test", cwd="/tmp")
 
@@ -1696,31 +1708,8 @@ async def test_set_config_option_delegates_to_model_command(srv: ACPServer, monk
         "configId": "model",
         "value": "p2/m1",
     })
-    assert portal_stub.run.command_calls == ["/model p2/m1"], "必须走命令层，不得自己实现一份"
+    assert portal_stub.run.set_model_calls == ["p2/m1"], "必须走内核 set_model，不得自己实现一份"
     assert result["configOptions"][0]["currentValue"] == "p2/m1"
-
-
-@pytest.mark.asyncio
-async def test_set_config_option_verifies_observable_state_not_output_text(
-    srv: ACPServer, monkeypatch: Any, llm_cfg: Any
-):
-    """命令「说成功了」但状态没变 → 必须报错。
-
-    守护的是「用可观测状态验收，而不是解析命令输出的文案」：文案会随扩展漂移，
-    而 config 内存态是唯一真源。
-    """
-    portal_stub = _FakePortal(
-        _FakeSessions(),
-        commands={"model": object()},
-        on_command=lambda _text: (True, "✅ 已切换到 p2/m1"),  # 只改文案，不改状态
-    )
-    monkeypatch.setattr(srv_mod, "portal", portal_stub)
-    srv._sessions["sess_test"] = srv_mod._SessionState(sid="sess_test", cwd="/tmp")
-
-    with pytest.raises(_ACPRPCError) as ei:
-        await srv._handle_session_set_config_option({"sessionId": "sess_test", "configId": "model", "value": "p2/m1"})
-    assert ei.value.code == -32603
-    assert "p1/m1" in ei.value.message, "报错要带出真实的当前模型，否则用户无从判断"
 
 
 @pytest.mark.asyncio
@@ -1735,7 +1724,7 @@ async def test_set_config_option_same_value_skips_command(srv: ACPServer, monkey
         "configId": "model",
         "value": "p1/m1",
     })
-    assert portal_stub.run.command_calls == []
+    assert portal_stub.run.set_model_calls == []
     assert result["configOptions"][0]["currentValue"] == "p1/m1"
 
 
@@ -1743,11 +1732,11 @@ async def test_set_config_option_same_value_skips_command(srv: ACPServer, monkey
 async def test_set_config_option_broadcasts_to_all_sessions(srv: ACPServer, monkeypatch: Any, llm_cfg: Any):
     """模型是**进程级单例**：所有已登记会话的下拉框都要跟着更新，否则别的 thread 显示旧值。"""
 
-    def _on_command(text: str) -> tuple[bool, str]:
-        llm_cfg.LLM_ACTIVE_ID = text.split()[1]
-        return True, ""
+    def _on_set_model(kid: str) -> dict[str, Any]:
+        llm_cfg.LLM_ACTIVE_ID = kid
+        return {"ok": True, "kid": kid}
 
-    portal_stub = _FakePortal(_FakeSessions(), commands={"model": object()}, on_command=_on_command)
+    portal_stub = _FakePortal(_FakeSessions(), on_set_model=_on_set_model)
     monkeypatch.setattr(srv_mod, "portal", portal_stub)
     srv._sessions.clear()
     for sid in ("sess_a", "sess_b"):
@@ -1777,13 +1766,11 @@ async def test_set_config_option_requires_known_session(srv: ACPServer, monkeypa
 async def test_set_config_option_reachable_via_dispatch(srv: ACPServer, monkeypatch: Any, llm_cfg: Any):
     """必须真的挂进 dispatch 表：漏一行 handler 就是死代码，客户端一调 -32601。"""
 
-    def _on_command(text: str) -> tuple[bool, str]:
-        llm_cfg.LLM_ACTIVE_ID = text.split()[1]
-        return True, ""
+    def _on_set_model(kid: str) -> dict[str, Any]:
+        llm_cfg.LLM_ACTIVE_ID = kid
+        return {"ok": True, "kid": kid}
 
-    monkeypatch.setattr(
-        srv_mod, "portal", _FakePortal(_FakeSessions(), commands={"model": object()}, on_command=_on_command)
-    )
+    monkeypatch.setattr(srv_mod, "portal", _FakePortal(_FakeSessions(), on_set_model=_on_set_model))
     srv._sessions["sess_test"] = srv_mod._SessionState(sid="sess_test", cwd="/tmp")
     await srv._dispatch({
         "jsonrpc": "2.0",

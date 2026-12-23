@@ -118,7 +118,7 @@ class OptionManager:
     def scan_commands(self) -> list[Entry]:
         import fp_core.commands as _cmds
 
-        cmd_reg: dict[str, Any] = cast(dict[str, Any], _cmds._commands)  # type: ignore[reportPrivateUsage]
+        cmd_reg = _cmds.command_modules()  # 只读查询面（不再摸 _commands 私有表）
 
         # mod id 去重（别名指向同一模块）
         mod_map: dict[int, dict[str, Any]] = {}
@@ -384,7 +384,7 @@ class OptionManager:
         reg = self.state.tool_exec.registry
 
         # 核心工具
-        for d in reg._core_defs:
+        for d in reg.core_definitions():
             tname = d["function"]["name"]
             seen.add(tname)
             desc = d["function"]["description"]
@@ -401,7 +401,7 @@ class OptionManager:
             )
 
         # 插件工具
-        for _pkey, pdata in reg._plugins.items():
+        for _pkey, pdata in reg.plugin_entries().items():
             defn = pdata["definition"]
             tname = defn["function"]["name"]
             seen.add(tname)
@@ -605,7 +605,7 @@ class OptionManager:
         if lifecycle is None:
             return []
         hooks: list[dict[str, Any]] = []
-        for hook_key, entries in lifecycle._hooks.items():
+        for hook_key, entries in lifecycle.registered_hooks().items():
             for prio, reg_name, _func in entries:
                 if reg_name.startswith(plugin_name):
                     hooks.append({"hook": hook_key, "priority": prio, "name": reg_name, "type": "execute"})

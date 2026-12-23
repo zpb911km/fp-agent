@@ -2176,23 +2176,13 @@ class ACPServer:
                 f"未知模型: {value}（可选: {', '.join(catalog) or '无配置表'}）",
             )
         if value != current:
-            # 命令层可能没装（/model 是扩展命令：public/commands/model.py）。
-            # 缺它时**明确报错**，而不是让用户以为切换成功了 —— 下拉框点了没反应
-            # 是最难查的那类问题。
-            if _MODEL_COMMAND not in portal.run.commands:
-                raise _ACPRPCError(
-                    _RPC_INTERNAL_ERROR,
-                    f"本端未安装 /{_MODEL_COMMAND} 命令，无法切换模型（扩展缺失）",
-                )
-            _handled, output = await portal.run.command(f"/{_MODEL_COMMAND} {value}")
-            # 用**可观测状态**验收，而不是解析命令输出的文案（文案会随扩展漂移）：
-            # 真源是 config 模块的激活 id，命令成功时必然等于目标值。
-            if _current_model_id() != value:
-                raise _ACPRPCError(
-                    _RPC_INTERNAL_ERROR,
-                    f"切换模型失败（当前 {_current_model_id() or '未知'}）: {output.strip()[:300]}",
-                )
-            self._log(f"模型已切换: {value}（via /{_MODEL_COMMAND}）")
+            # 换模型是内核能力：portal.run.set_model 是唯一公开入口
+            # （换芯+落盘+同步内存态+广播 model_changed 全在 fp_core.core.model_ops）。
+            # 不再拼 `/model <kid>` 命令文本、不再检查命令资产在不在、不再靠观测猜成败。
+            res = await portal.run.set_model(value)
+            if not res.get("ok"):
+                raise _ACPRPCError(_RPC_INTERNAL_ERROR, f"切换模型失败: {res.get('error') or res}")
+            self._log(f"模型已切换: {value}（via portal.run.set_model）")
 
         options = self._config_options_now()
         # 广播：模型是进程级单例，所有已登记会话的下拉框都要跟着走。

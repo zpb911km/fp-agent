@@ -50,7 +50,7 @@ class _FakeSession:
     def list_sessions(self) -> dict:
         return {"s_target": {}} if self._known else {}
 
-    def save_and_summarize(self, messages, **kwargs) -> str:
+    def save_and_summarize(self, messages, old_sid=None, **kwargs) -> str:
         return ""
 
     def save_context(self, messages) -> None:
@@ -130,7 +130,6 @@ class TestResumeOutputCarriesNotice:
         return out
 
     def test_sid_switch(self, roots, tmp_path, monkeypatch):
-        monkeypatch.setattr(resume, "_rebuild_context", lambda state: None)
         other = str(tmp_path / "projB")
         os.makedirs(other, exist_ok=True)
         token = set_cwd(other)
@@ -148,7 +147,6 @@ class TestResumeOutputCarriesNotice:
             reset_cwd(token)
 
     def test_sid_switch_same_dir_is_quiet(self, roots, monkeypatch):
-        monkeypatch.setattr(resume, "_rebuild_context", lambda state: None)
         token = set_cwd(roots)
         try:
             out = self._run(_FakeState(roots), "s_target")
@@ -158,7 +156,6 @@ class TestResumeOutputCarriesNotice:
             reset_cwd(token)
 
     def test_latest_switch(self, roots, tmp_path, monkeypatch):
-        monkeypatch.setattr(resume, "_rebuild_context", lambda state: None)
         other = str(tmp_path / "projB")
         os.makedirs(other, exist_ok=True)
         token = set_cwd(other)

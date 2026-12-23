@@ -43,6 +43,11 @@ class CommandModule:
         return (False, "")
 
 
+def command_modules() -> dict[str, ModuleType]:
+    """已注册命令模块快照（name/alias → module）—— 只读副本，给清单/诊断壳用。"""
+    return dict(_commands)
+
+
 def _discover_commands():
     """扫描并注册所有命令模块（内置 → 三来源，同名覆盖 + 警告）"""
     global _commands, _dynamic_names

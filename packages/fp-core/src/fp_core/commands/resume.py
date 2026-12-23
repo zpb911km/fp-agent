@@ -14,6 +14,7 @@
 import os
 
 from fp_core.api.cwd import current_cwd
+from fp_core.core.session_ops import switch_to
 from fp_core.core.session_view import render_search, session_list_text, sorted_sessions
 from fp_core.core.state import State
 
@@ -48,17 +49,6 @@ def _dir_notice(prev: str, cur: str) -> str:
     if not prev or not cur or os.path.abspath(prev) == os.path.abspath(cur):
         return ""
     return f"\nℹ️ 工作目录随会话切换：`{prev}` → `{cur}`"
-
-
-def _rebuild_context(state: State) -> None:
-    """用 system prompt 重建 context（切换会话时调用）"""
-    state.rebuild_system_prompt()
-    prompt = state.conversation.system_prompt
-    saved = state.session.load_context(prompt)
-    if saved:
-        state.conversation.set_messages(prompt, saved)
-    else:
-        state.conversation.set_system_prompt(prompt)
 
 
 async def execute(state: State, arg: str) -> tuple[bool, str]:
@@ -126,17 +116,13 @@ async def execute(state: State, arg: str) -> tuple[bool, str]:
     # ── /resume latest ─────────────────────────────────────────
     if arg == "latest":
         prev_cwd = current_cwd()
-        # 保存当前会话的上下文和摘要，再切换
-        state.session.save_and_summarize(
-            state.conversation.to_serializable(), meta_updates=state.token_tracker.meta_fragment()
+        pool = sorted_sessions(state, exclude_current=True)
+        if not pool or switch_to(state, pool[0][0]) is None:
+            return (True, "❌ 没有可切换的会话")
+        return (
+            True,
+            f"📂 已切换到最新会话: `{state.session_id}`" + _dir_notice(prev_cwd, current_cwd()),
         )
-        if state.session.resume_latest():
-            _rebuild_context(state)
-            return (
-                True,
-                f"📂 已切换到最新会话: `{state.session_id}`" + _dir_notice(prev_cwd, current_cwd()),
-            )
-        return (True, "❌ 没有可切换的会话")
 
     # ── /resume <sid|序号> ─────────────────────────────────────
     sid = _resolve_sid(state, arg, exclude_current=False)
@@ -158,20 +144,11 @@ async def execute(state: State, arg: str) -> tuple[bool, str]:
         # 显式形式是 /resume -f <词...>；这里只是省掉 -f 的便利路径。
         return (True, render_search(state, arg.split()))
 
-    # 保存当前会话的上下文和摘要，再切换
+    # 切换（内核 session_ops.switch_to：落盘当前 → switch → 重建上下文 → 落盘新会话）
     prev_cwd = current_cwd()
-    state.session.save_and_summarize(
-        state.conversation.to_serializable(), meta_updates=state.token_tracker.meta_fragment()
-    )
-    if state.session.switch_session(sid):
-        _rebuild_context(state)
-        # 落盘新会话：启动时按 meta.updated 取「最新会话」，而上面刚把【旧】会话的
-        # updated 刷成了当前时刻 —— 不落盘新会话，崩溃窗口内重启会回退到旧会话，
-        # 本次 /resume 静默失效。与 back/compact/fork 对称：改 ctx 者自落盘。
-        state.session.save_context(state.conversation.to_serializable())
-        return (
-            True,
-            f"📂 已切换到会话: `{sid}`" + _dir_notice(prev_cwd, current_cwd()),
-        )
-    else:
+    if switch_to(state, sid) is None:
         return (True, f"❌ 会话 `{sid}` 不存在。使用 `/resume list` 查看可用会话")
+    return (
+        True,
+        f"📂 已切换到会话: `{sid}`" + _dir_notice(prev_cwd, current_cwd()),
+    )

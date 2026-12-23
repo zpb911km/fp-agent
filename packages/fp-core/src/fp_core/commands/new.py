@@ -1,20 +1,13 @@
-"""new 命令 — 新建一个空白会话
+"""new 命令 — 新建一个空白会话（**薄壳**）
 
-逻辑复用 fork + clear：
+内核实现：``fp_core.core.session_ops.fork_new``（落盘当前 → 分配新 sid →
+重建提示词 → 重置上下文 → 清空会话文件）。本命令只排版回执文本。
 
-  fork 阶段：
-    1. 保存当前会话上下文至文件
-    2. 记录旧会话摘要（最后一条消息）
-    3. 分配新会话 ID
-
-  clear 阶段：
-    4. 重建 system prompt
-    5. 重置 conversation 为空
-    6. 清空 session 文件（只保留 meta header）
-
-结果：旧会话被保存归档，当前会话切换为全新的空白会话。
+此前这里内联抄了一份同样的五步操作 —— 与内核那份已经漂移（内核补了
+``refresh=True`` / cwd / sid 参数），故回收为薄壳。
 """
 
+from fp_core.core.session_ops import fork_new
 from fp_core.core.state import State
 
 name = "new"
@@ -22,22 +15,8 @@ aliases = ["fresh"]
 description = "新建一个空白会话（保存当前会话后创建全新会话）"
 
 
-def execute(state: State, arg: str) -> tuple[bool, str]:
-    # ── fork 阶段：保存旧会话 ──────────────────────────────────
+async def execute(state: State, arg: str) -> tuple[bool, str]:
+    del arg
     old_sid = state.session_id
-
-    # 无论是否有消息都保存，避免丢历史（含 token 结算：必须在 create_session
-    # 之前算，那一句会切会话并让 tracker 归零）
-    state.session.save_and_summarize(
-        state.conversation.to_serializable(), old_sid, meta_updates=state.token_tracker.meta_fragment()
-    )
-
-    # 创建新会话（lazy file，此时只是分配 ID + 切换 session_id）
-    new_sid = state.session.create_session()
-
-    # ── clear 阶段：重置为新空白会话 ──────────────────────────
-    state.rebuild_system_prompt()
-    state.conversation.reset(state.conversation.system_prompt)
-    state.session.clear_session_file()
-
-    return (True, f"🆕 已创建新会话：`{new_sid}`（旧会话 `{old_sid}` 已保存）")
+    info = fork_new(state)
+    return (True, f"🆕 已创建新会话：`{info.session_id}`（旧会话 `{old_sid}` 已保存）")

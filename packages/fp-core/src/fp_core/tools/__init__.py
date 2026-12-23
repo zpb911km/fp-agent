@@ -43,6 +43,16 @@ class ToolRegistry:
         self._load_core()
         self._load_plugins()
 
+    # ── 只读查询面（供 /option 这类「扩展清单」壳用；不给可写句柄） ──
+
+    def core_definitions(self) -> list[OpenAISchema]:
+        """核心工具定义（副本：改它不影响注册表）。"""
+        return list(self._core_defs)
+
+    def plugin_entries(self) -> dict[str, "PluginEntry"]:
+        """插件工具条目（副本：{名 → PluginEntry}）。"""
+        return dict(self._plugins)
+
     def _load_core(self):
         """加载核心工具（直接绑定，不可插件化）"""
         from fp_core.tools.core import execute_core_tool, get_core_definitions

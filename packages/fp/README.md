@@ -103,7 +103,7 @@ fp docs --open              # 用系统默认程序打开目录（人类交互�
 |------|------|
 | [快速开始](https://github.com/zpb911km/fp-agent/blob/main/docs/guide/快速开始.md) | 安装、首配、内置系统全貌 |
 | [CLI 入门](https://github.com/zpb911km/fp-agent/blob/main/docs/guide/CLI入门.md) | 终端 REPL 操作与按键 |
-| [命令参考](https://github.com/zpb911km/fp-agent/blob/main/docs/guide/命令参考.md) | 16 个斜杠命令速查 |
+| [命令参考](https://github.com/zpb911km/fp-agent/blob/main/docs/guide/命令参考.md) | 17 个斜杠命令速查 |
 | [WebUI 手册](https://github.com/zpb911km/fp-agent/blob/main/docs/guide/WebUI手册.md) | 浏览器界面使用 |
 | [配置指南](https://github.com/zpb911km/fp-agent/blob/main/docs/guide/配置指南.md) | config.json 全字段与优先级 |
 | [插件系统](https://github.com/zpb911km/fp-agent/blob/main/docs/guide/插件系统.md) | 生命周期钩子与插件开发 |

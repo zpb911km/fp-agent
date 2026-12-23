@@ -44,6 +44,13 @@ class _FakeRegistry:
         }
     }
 
+    # 只读查询面（option 不再摸私有表）
+    def core_definitions(self):
+        return list(self._core_defs)
+
+    def plugin_entries(self):
+        return dict(self._plugins)
+
 
 class _FakePlugins:
     def list_plugins(self):

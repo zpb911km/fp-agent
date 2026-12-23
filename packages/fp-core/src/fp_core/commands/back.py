@@ -7,6 +7,7 @@
 全部逻辑通过公共 API 自组装，不依赖 core 层的业务策略。
 """
 
+from fp_core.core.session_ops import rewind
 from fp_core.core.state import State
 
 name = "back"
@@ -70,11 +71,7 @@ async def execute(state: State, arg: str) -> tuple[bool, str]:
     if index < 1 or index > len(history):
         return (True, f"❌ 无效索引：{index}，有效范围 1~{len(history)}")
 
-    # ── 执行回退（命令层自组装，纯公共 API） ────────────────
-    # 1-based 序号直接当切片用：保留前 index 条非 system 消息
-    kept = history[:index]
-    state.conversation.set_messages(state.conversation.system_prompt, kept)
-    # 持久化
-    state.session.save_context(state.conversation.to_serializable())
+    # ── 执行回退（内核 session_ops.rewind：保留前 index 条 + 落盘） ──
+    rewind(state, index)
 
     return (True, f"⏪ 已回退到第 {index} 条消息，后续消息已删除")

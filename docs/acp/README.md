@@ -139,3 +139,5 @@ stdio 连接保持不变、**不会重发 `initialize`** —— 故 `initialize`
 > 注：能力只在被协商过之后才可继承——若某新实例自始至终未收到 `initialize`
 > （如客户端刚重连即被 exec），环境变量尚不存在，此时只能退回 deferred，直到
 > 客户端下一次 `initialize`。
+
+> 变更（2026-12）：`session/set_config_option` 的模型切换改调内核 `portal.run.set_model(kid)`，不再拼 `/model <kid>` 命令文本，也不再检查「/model 扩展是否安装」或靠比对激活 id 猜成败。
