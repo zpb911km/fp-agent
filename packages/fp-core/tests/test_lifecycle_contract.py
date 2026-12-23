@@ -84,13 +84,14 @@ OLD_HOOKS = {
     "ON_ERROR",
     "ON_SHUTDOWN",
     "ON_CLEANUP",
+    "ON_MODEL_CHANGED",
 }
 
 
 def test_enum_membership_exact():
-    """枚举成员 == 原15 + 新35 == 50，无重无漏"""
+    """枚举成员 == 原15 + 新36 == 51，无重无漏"""
     names = {h.name for h in LifecycleHook}
-    assert len(LifecycleHook) == 50, f"钩子总数应为 50，实际 {len(LifecycleHook)}"
+    assert len(LifecycleHook) == 51, f"钩子总数应为 51，实际 {len(LifecycleHook)}"
     assert len(names) == len(LifecycleHook), "枚举成员重名"
     assert names == OLD_HOOKS | NEW_HOOKS, (
         f"缺: {(OLD_HOOKS | NEW_HOOKS) - names} 多: {names - (OLD_HOOKS | NEW_HOOKS)}"
@@ -99,7 +100,7 @@ def test_enum_membership_exact():
 
 
 def test_new_hooks_register_and_emit():
-    """全部 50 个钩子均可注册 + emit 冒烟（LifecycleManager 全链路）"""
+    """全部 51 个钩子均可注册 + emit 冒烟（LifecycleManager 全链路）"""
 
     async def run() -> None:
         lm = LifecycleManager()
@@ -114,7 +115,7 @@ def test_new_hooks_register_and_emit():
         for h in LifecycleHook:
             lm.register(h, make(h), name=f"t_{h.name}")
             await lm.emit(h, foo="bar")
-        assert len(fired) == 50, f"仅 {len(fired)}/50 触发"
+        assert len(fired) == 51, f"仅 {len(fired)}/51 触发"
 
     asyncio.run(run())
 
@@ -190,4 +191,4 @@ def test_enum_count_matches_docs_authority():
     src = Path(__file__).parent.parent / "src" / "fp_core" / "core" / "lifecycle.py"
     m = re.search(r"class LifecycleHook\(Enum\):(.*?)(?=\n\n#|class )", src.read_text(encoding="utf-8"), re.S)
     assert m
-    assert len(re.findall(r"^    ([A-Z_]+) = auto\(\)", m.group(1), re.M)) == 50
+    assert len(re.findall(r"^    ([A-Z_]+) = auto\(\)", m.group(1), re.M)) == 51

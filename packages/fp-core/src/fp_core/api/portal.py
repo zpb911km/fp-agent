@@ -172,6 +172,71 @@ class RunPlane:
         with self._portal._turn_cwd():
             return await self._portal._require().handle_command(line)
 
+    # ── 模型（进程级状态） ─────────────────────────────────────
+
+    def models(self) -> list[dict[str, Any]]:
+        """模型目录（有序展平）→ ``[{i, kid, provider, model, note}]``，i 从 1 起。
+
+        壳（ACP / webui addon / 命令）取目录都从这里走，不再各自展平一份配置表。
+        """
+        from fp_core import config
+
+        return config.list_models()
+
+    async def set_model(self, kid: str) -> dict[str, Any]:
+        """把运行中的模型切到 ``kid``（``provider/model``，如 ``deepseek/deepseek-flash``）。
+
+        换芯 + 落盘 + 同步内存态 + 广播 ``model_changed`` 全在内核
+        （``fp_core.core.model_ops.switch_model``）；本方法是唯一公开入口，
+        壳不再拼 ``/model <kid>`` 命令文本、也不必靠比对 status 猜成败。
+
+        返回（不抛异常，调用方按 ok 判定）::
+
+            {"ok": True, "kid", "provider", "model", "base_url",
+             "temperature", "max_tokens", "extra_body", "persisted", "persist_error"}
+            {"ok": False, "error": "..."}
+        """
+        from fp_core import config
+        from fp_core.core.model_ops import switch_model
+
+        kid_s = str(kid or "").strip()
+        if not kid_s:
+            return {"ok": False, "error": "kid 为空：要传 provider/model"}
+        entry = config.find_model(kid_s)
+        if entry is None:
+            return {"ok": False, "error": f"未知模型：{kid_s}（表内没有这一条）"}
+
+        status = self.status
+        if status.is_run_active:
+            # 与斜杠命令同口径：命令不排队，轮次在跑时换芯会把在途请求的 client 抽掉
+            return {"ok": False, "error": "本轮还在跑 —— 切模型要等这一轮结束（命令不排队）"}
+
+        active = config.resolve_active_llm() or {}
+        cur_kid = f"{active.get('provider')}/{active.get('model')}" if active.get("provider") else ""
+        if cur_kid == kid_s and self._portal._require().state.llm.model == entry["model"]:
+            return {
+                "ok": True,
+                "kid": kid_s,
+                "provider": entry["provider"],
+                "model": entry["model"],
+                "unchanged": True,
+            }
+
+        try:
+            return await switch_model(self._portal._require().state, entry["provider"], entry["model"])
+        except (ValueError, TypeError) as e:
+            return {"ok": False, "error": str(e)}
+
+    async def compact(self, keep: int = 4) -> dict[str, Any]:
+        """压缩上下文（内核 ``fp_core.core.compaction.compact_context`` 的公开入口）。
+
+        返回 ``{ok, compacted, kept, skipped, error}``；``skipped`` ∈ {"short","nothing"}。
+        壳（webui / ACP）想压一次上下文调这个，不必拼 ``/compact`` 命令文本。
+        """
+        from fp_core.core.compaction import compact_context
+
+        return await compact_context(self._portal._require().state, keep=keep)
+
     # ── ask 带内应答 ─────────────────────────────────────────
 
     def reply(self, text: str, ask_id: str | None = None) -> bool:

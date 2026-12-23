@@ -95,6 +95,9 @@ class LifecycleHook(Enum):
     # ── 错误处理 ──
     ON_ERROR = auto()  # #18 发生错误 — 可覆盖错误信息；handled=True 恢复主循环
 
+    # ── 模型切换 ──
+    ON_MODEL_CHANGED = auto()  # #54 运行中模型已切换（换芯+落盘完成）— data: kid, provider, model, base_url
+
     # ── 资源管理 ──
     ON_CONTEXT_RESTORE = auto()  # #49/#50 finally: contextvar 复位（正常返回与异常路径均发）
     ON_SHUTDOWN = auto()  # #51 关闭中 — 插件执行关闭动作
@@ -344,6 +347,10 @@ class LifecycleManager:
                     self._hooks[hook_name].pop(i)
                     return True
         return False
+
+    def registered_hooks(self) -> dict[str, list[tuple[int, str, Callable[..., Any]]]]:
+        """已注册钩子快照（hook 名 → [(priority, name, fn)] 副本）—— 只读，给清单/诊断用。"""
+        return {k: list(v) for k, v in self._hooks.items()}
 
     async def emit(self, hook: LifecycleHook, context: HookContext | None = None, **kwargs: Any) -> HookContext:
         """

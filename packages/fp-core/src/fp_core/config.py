@@ -326,6 +326,112 @@ def resolve_llm_params(provider: str, model: str) -> dict[str, Any] | None:
     }
 
 
+# ── 配置写盘 / 模型目录（内核能力；壳只调用，不自己实现） ─────────────
+
+
+def load_user_config() -> dict[str, Any]:
+    """重新读盘上的用户 config.json（→ dict；文件缺失/损坏 → {}）。
+
+    与模块级 ``_json_cfg`` 的区别：那个是加载时的**内存态**（含运行期改动），
+    这里要的是「盘上现状」，供写入前的读-改-写使用。
+    """
+    return _load_json_config()
+
+
+def save_user_config(cfg: dict[str, Any]) -> None:
+    """原子写回用户 config.json（tmp + os.replace）。失败抛 OSError，由调用方处置。"""
+    parent = os.path.dirname(USER_CONFIG_PATH)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp = USER_CONFIG_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2, ensure_ascii=False)
+    os.replace(tmp, USER_CONFIG_PATH)
+
+
+def _model_note(md: Any) -> str:
+    """模型级差异参数的紧凑注记（无差异 → ""）。"""
+    if not isinstance(md, dict):
+        return ""
+    d = cast(dict[str, Any], md)
+    bits: list[str] = []
+    if d.get("temperature") is not None:
+        bits.append(f"temp={d['temperature']}")
+    if d.get("max_tokens") is not None:
+        bits.append(f"max_tokens={d['max_tokens']}")
+    if d.get("extra_body"):
+        bits.append("extra_body")
+    return " · ".join(bits)
+
+
+def list_models() -> list[dict[str, Any]]:
+    """有序展平 LLM_PROVIDERS → ``[{i, kid, provider, model, note}]``（``i`` 从 1 起）。
+
+    顺序 = 表内配置顺序（所见即所用）。/model 命令、ACP、webui addon 三个壳
+    都从这一个函数取模型目录，不再各自写一份展平（此前有四份，顺序语义会漂）。
+    """
+    out: list[dict[str, Any]] = []
+    for pname, p in get_llm_providers().items():
+        raw_models = p.get("models")
+        if not isinstance(raw_models, dict):
+            continue
+        mdict = cast(dict[str, Any], raw_models)
+        for mname in mdict:
+            out.append({
+                "i": len(out) + 1,
+                "kid": f"{pname}/{mname}",
+                "provider": pname,
+                "model": mname,
+                "note": _model_note(mdict[mname]),
+            })
+    return out
+
+
+def find_model(kid: str) -> dict[str, Any] | None:
+    """按 ``provider/model`` 精确查一条模型目录项；查无 → None。"""
+    for e in list_models():
+        if e["kid"] == kid:
+            return e
+    return None
+
+
+def migrate_user_config(cfg: dict[str, Any]) -> tuple[bool, str]:
+    """就地规范化 cfg 的 LLM_PROVIDERS（旧扁平 → 两级）；缺 ACTIVE_LLM 时由顶层三键推导。
+
+    纯内存操作（不写盘）：写盘与否由调用方决定。返回 (是否发生写盘级变更, 说明)。
+    """
+    notes: list[str] = []
+    changed = False
+    raw = cfg.get(LLM_PROVIDERS_KEY)
+    if isinstance(raw, dict):
+        table = cast(dict[str, Any], raw)
+        legacy = any(
+            isinstance(v, dict)
+            and isinstance(cast(dict[str, Any], v).get("model"), str)
+            and not isinstance(cast(dict[str, Any], v).get("models"), dict)
+            for v in table.values()
+        )
+        if legacy:
+            cfg[LLM_PROVIDERS_KEY] = normalize_providers(raw)
+            notes.append("LLM_PROVIDERS 已从旧扁平格式迁移为两级结构（provider/models）")
+            changed = True
+    if not cfg.get(ACTIVE_LLM_KEY):
+        top_model = str(cfg.get("LLM_MODEL", "") or "")
+        if top_model:
+            norm = normalize_providers(cfg.get(LLM_PROVIDERS_KEY))
+            inferred = infer_active_from_top(
+                norm,
+                top_model,
+                str(cfg.get("LLM_API_BASE_URL", "") or ""),
+                str(cfg.get("LLM_API_KEY", "") or ""),
+            )
+            if inferred:
+                cfg[ACTIVE_LLM_KEY] = inferred
+                notes.append(f"ACTIVE_LLM 已由顶层三键推导为 `{inferred}`")
+                changed = True
+    return changed, "；".join(notes)
+
+
 def _resolve_fp_model(spec: str, providers: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
     """把 FP_MODEL（fp --model 传入）解析为完整 LLM 参数；未命中 → None。
 

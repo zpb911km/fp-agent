@@ -17,7 +17,7 @@
 | 📖 **使用指南** | [guide/快速开始.md](guide/快速开始.md) | 安装→初始化→内置系统→插件扩展，全流程入门 |
 | | [guide/配置指南.md](guide/配置指南.md) | config.json 字段详解、环境变量 |
 | | [guide/CLI入门.md](guide/CLI入门.md) | 基本用法、命令行参数、快捷键 |
-| | [guide/命令参考.md](guide/命令参考.md) | 全部 16 个斜杠命令参考（14 内置 + /sc、/task 插件注入） |
+| | [guide/命令参考.md](guide/命令参考.md) | 全部 17 个斜杠命令参考（15 内置 + /sc、/task 插件注入） |
 | | [guide/会话管理.md](guide/会话管理.md) | 自动保存、恢复、Fork 分支 |
 | | [guide/工具概览.md](guide/工具概览.md) | 核心工具、插件工具、调用流程 |
 | | [guide/记忆系统.md](guide/记忆系统.md) | 跨会话持久化、记忆格式、管理 |
@@ -42,8 +42,8 @@
 | | [dev/文件命名约定.md](dev/文件命名约定.md) | 「文件即开关」通用规则（Plugin/Skill/Command/Tool 共用） |
 | 🔌 **ACP 协议** | [acp/README.md](acp/README.md) | ACP 协议索引（完整落地页见 [packages/fp-acp.md](packages/fp-acp.md)） |
 | 📦 **包文档** | [packages/fp.md](packages/fp.md) | 主包 fp-agent：安装入口、命令行、配置、随包离线文档 |
-| | [packages/fp-core.md](packages/fp-core.md) | 引擎内核：Agent 主干、50 个生命周期钩子、插件/工具注册 API |
-| | [packages/fp-terminal.md](packages/fp-terminal.md) | 终端 TUI：交互键位、14 个内置命令（另有 /sc、/task 插件注入）、面板与显示 |
+| | [packages/fp-core.md](packages/fp-core.md) | 引擎内核：Agent 主干、51 个生命周期钩子、插件/工具注册 API |
+| | [packages/fp-terminal.md](packages/fp-terminal.md) | 终端 TUI：交互键位、15 个内置命令（另有 /sc、/task 插件注入）、面板与显示 |
 | | [packages/fp-webui.md](packages/fp-webui.md) | Web 界面：流式对话、会话管理、文件中枢 |
 | | [packages/fp-acp.md](packages/fp-acp.md) | ACP v1 适配层：stdio JSON-RPC、能力协商、会话语义 |
 | 📋 **项目信息** | [CHANGELOG.md](CHANGELOG.md) | 版本历史：0.2.3（迭代记录见 CHANGELOG） |
@@ -69,7 +69,7 @@ docs/
 │   ├── 快速开始.md             从零安装与启动
 │   ├── 配置指南.md             config.json + 环境变量
 │   ├── CLI入门.md              基本用法、快捷键
-│   ├── 命令参考.md              16 个斜杠命令详解
+│   ├── 命令参考.md              17 个斜杠命令详解
 │   ├── 会话管理.md              自动保存、恢复、Fork
 │   ├── 工具概览.md              所有可用工具
 │   ├── 记忆系统.md              跨会话记忆

@@ -41,6 +41,9 @@ EVENT_TYPES: frozenset[str] = frozenset({
     "tool_result",
     "error",
     "shutdown",
+    # 模型切换（内核 model_ops.switch_model → ON_MODEL_CHANGED → 桥）：
+    # 前端据此更新徽章/面板高亮，不必盯 DOM 或轮询
+    "model_changed",
     # WebSocketIO（轮内输出）
     "info",
     "warning",
@@ -215,6 +218,12 @@ class EventBridge(Plugin):
             priority=5,
             name="bridge_shutdown",
         )
+        lifecycle.register(
+            LifecycleHook.ON_MODEL_CHANGED,
+            self._on_model_changed,
+            priority=5,
+            name="bridge_model_changed",
+        )
 
     async def _on_before_llm(self, ctx: HookContext, **kwargs: Any) -> None:
         await self._emit("llm_start")
@@ -268,6 +277,16 @@ class EventBridge(Plugin):
 
     async def _on_shutdown(self, ctx: HookContext, **kwargs: Any) -> None:
         await self._emit("shutdown")
+
+    async def _on_model_changed(self, ctx: HookContext, **kwargs: Any) -> None:
+        # 模型是进程级状态：切换后所有已连的前端都要跟着走（徽章/下拉/面板高亮）。
+        # 载荷刻意只放稳定字段（kid/provider/model），不放 base_url 之类的连接细节。
+        await self._emit(
+            "model_changed",
+            kid=kwargs.get("kid", ""),
+            provider=kwargs.get("provider", ""),
+            model=kwargs.get("model", ""),
+        )
 
     def on_unregister(self) -> None:
         """卸载钩子由 PluginRegistry 统一清理（见 unregister）"""

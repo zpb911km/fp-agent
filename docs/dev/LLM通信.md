@@ -348,3 +348,7 @@ self.client = Client(
 
 调优字段（`LLMConfig`）：`retry_count` / `retry_base_delay`（默认 1.0s）/ `retry_max_delay`（默认 30s）。
 重试对 `chat` / `chat_stream` / `summarize` 全部生效（`summarize` 走 `chat`）。
+
+### 模型热切换（内核）
+
+`core.model_ops.switch_model(state, provider, model)`：先造新 `Client`/`LLMConfig` → `LLMService.apply(client, config)` 就地换芯 → 同步 `agent.client` → 关旧连接 → 写盘 `ACTIVE_LLM` + 顶层三键 → `config.set_active_llm_state` → `emit(ON_MODEL_CHANGED)`（EventBridge → `model_changed` 事件）。构造失败不动当前状态；写盘失败只上报不回滚运行态。

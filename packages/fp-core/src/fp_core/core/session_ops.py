@@ -104,6 +104,9 @@ def switch_to(state: State, sid: str) -> SessionInfo | None:
     prompt = state.conversation.system_prompt
     saved = state.session.load_context(prompt)
     state.conversation.set_messages(prompt, saved)  # 空 saved → 仅剩 system prompt
+    # 落盘新会话：上面刚把【旧】会话的 updated 刷成当前时刻，启动时按 updated 取
+    # 「最新会话」会回退到旧会话 —— 不落盘，崩溃窗口内重启本次切换就静默失效。
+    state.session.save_context(state.conversation.to_serializable())
     return SessionInfo(
         session_id=sid,
         previous_sid=old_sid,
@@ -118,6 +121,24 @@ def clear(state: State) -> None:
     state.rebuild_system_prompt(refresh=True)
     state.conversation.reset(state.conversation.system_prompt)
     state.session.clear_session_file()
+
+
+def rewind(state: State, index: int) -> int:
+    """回退到第 ``index`` 条非 system 消息（保留前 index 条，删后续）并落盘。
+
+    Raises:
+        ValueError: index 越界（有效范围 1..len(history)）
+
+    Returns:
+        保留的消息条数
+    """
+    history = state.conversation.get_non_system_messages()
+    if index < 1 or index > len(history):
+        raise ValueError(f"无效索引：{index}，有效范围 1~{len(history)}")
+    kept = history[:index]
+    state.conversation.set_messages(state.conversation.system_prompt, kept)
+    state.session.save_context(state.conversation.to_serializable())
+    return len(kept)
 
 
 def read_messages(sid: str) -> list[dict[str, Any]] | None:

@@ -114,6 +114,14 @@ class LLMService:
     def model(self) -> str:
         return self._config.model
 
+    def apply(self, client: Any, config: LLMConfig) -> None:
+        """就地换芯：替换底层 client 与配置（内核 ``model_ops.switch_model`` 用）。
+
+        旧 client 由调用方在换完后关闭 —— 先换再关，构造/换芯异常都不丢当前状态。
+        """
+        self._client = client
+        self._config = config
+
     # ── 内部：参数解析 / 退避 / 重试 ──────────────────
 
     def _resolve_params(self, overrides: dict[str, Any]) -> tuple[str, float, int, dict[str, Any]]:

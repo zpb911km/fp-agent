@@ -37,7 +37,7 @@ asyncio.run(main())
 
 ## 生命周期钩子
 
-`LifecycleHook`（`fp_core/core/lifecycle.py`）共 **50 个枚举值**，与 agent loop 状态机边集一一对应。命名约定：pre 边（数据变更前）多带 `BEFORE`/`ENTER`/`EXEC`，post 边为观察点。**所有钩子都是执行钩子**——没有「通知」与「执行」之分：既能改数据，也能阻断/取消流程。
+`LifecycleHook`（`fp_core/core/lifecycle.py`）共 **51 个枚举值**，与 agent loop 状态机边集一一对应。命名约定：pre 边（数据变更前）多带 `BEFORE`/`ENTER`/`EXEC`，post 边为观察点。**所有钩子都是执行钩子**——没有「通知」与「执行」之分：既能改数据，也能阻断/取消流程。
 
 | 阶段 | 钩子 |
 |------|------|
