@@ -1,7 +1,7 @@
 # fp-terminal — FP 的终端界面
 
 [![PyPI](https://img.shields.io/pypi/v/fp-terminal.svg)](https://pypi.org/project/fp-terminal/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](../../LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-yellow.svg)](../../LICENSE)
 
 > **Textual** 打造的终端 UI：流式对话、可折叠卡片、多行输入、补全浮层、键位可配置。
 > 它是 `fp` 命令的默认前端，通常随 `fp-agent` 一并安装，无需单独引入。
@@ -113,6 +113,6 @@ Windows 上工具执行**强制使用 Git Bash**（`fp_core/platform_utils.py` �
 
 ## License
 
-MIT，见仓库根 [LICENSE](../../LICENSE)。
+MITNC-1.0，见仓库根 [LICENSE](../../LICENSE)。
 
 > 说明：`/model` 已收归内置命令（原为 `public/commands` 扩展），终端侧命令清单不变（仍是 17 个斜杠命令 = 15 内置 + `/sc`、`/task`）。

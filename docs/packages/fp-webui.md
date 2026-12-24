@@ -2,7 +2,7 @@
 
 [![PyPI](https://img.shields.io/pypi/v/fp-webui.svg)](https://pypi.org/project/fp-webui/)
 [![Python](https://img.shields.io/pypi/pyversions/fp-webui.svg)](https://pypi.org/project/fp-webui/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](../../LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-yellow.svg)](../../LICENSE)
 
 > FastAPI + WebSocket 的浏览器前端：流式对话卡片、会话管理、文件中枢（inbox/outbox），把 FP 的全部能力搬进网页。
 
@@ -238,4 +238,4 @@ WebSocket `ws://host:port/ws/chat?token=<token>&seq=<int>&run_id=<str>`：
 
 ## License
 
-MIT © zpb — 见仓库根 [LICENSE](../../LICENSE)。
+MITNC-1.0 © zpb — 见仓库根 [LICENSE](../../LICENSE)。

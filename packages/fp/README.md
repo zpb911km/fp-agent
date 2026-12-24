@@ -5,7 +5,7 @@
 
 [![PyPI](https://img.shields.io/pypi/v/fp-agent)](https://pypi.org/project/fp-agent/)
 [![Python](https://img.shields.io/pypi/pyversions/fp-agent)](https://pypi.org/project/fp-agent/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/zpb911km/fp-agent/blob/main/LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-yellow.svg)](https://github.com/zpb911km/fp-agent/blob/main/LICENSE)
 
 > FP 是一个基于生命周期钩子的插件化 AI Agent 框架 —— 灵感来自《Rain World》的迭代器「五块卵石」。
 
@@ -126,4 +126,4 @@ fp docs --open              # 用系统默认程序打开目录（人类交互�
 
 ## License
 
-MIT © zpb —— 见 [LICENSE](https://github.com/zpb911km/fp-agent/blob/main/LICENSE)。
+MITNC-1.0 © zpb —— 见 [LICENSE](https://github.com/zpb911km/fp-agent/blob/main/LICENSE)。

@@ -5,7 +5,7 @@
 **一个运行时可改写自身行为的插件化 AI Agent 引擎**
 
 [![Python](https://img.shields.io/badge/Python-3.11%2B-blue)](https://www.python.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-yellow.svg)](LICENSE)
 [![Ruff](https://img.shields.io/badge/code%20style-ruff-000000)](https://github.com/astral-sh/ruff)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](docs/CONTRIBUTING.md)
 
@@ -124,7 +124,7 @@ docs/               # guide 使用文档 · dev 开发文档 · self 自举手�
 
 ## 📄 许可证
 
-[MIT](LICENSE) © zpb911km
+[MITNC-1.0](LICENSE) © zpb911km
 
 <div align="center">
   <sub>由 FP 自己编写 · 持续改写自身</sub>

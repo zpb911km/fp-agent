@@ -4,7 +4,7 @@
 # fp-acp — ACP（Agent Client Protocol）适配层
 
 [![PyPI](https://img.shields.io/pypi/v/fp-acp.svg)](https://pypi.org/project/fp-acp/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](../../LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-yellow.svg)](../../LICENSE)
 
 > 把 FP 暴露为一个 ACP v1 服务端——编辑器（Zed / VS Code 等）作为 ACP 客户端，
 > 经 **stdio 上的 JSON-RPC 2.0** 驱动 FP 对话，一行一条报文，不监听任何端口。
@@ -203,6 +203,6 @@ $ {"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}
 
 ## License
 
-MIT，见仓库根 [LICENSE](../../LICENSE)。
+MITNC-1.0，见仓库根 [LICENSE](../../LICENSE)。
 
 > 说明：模型切换走 `portal.run.set_model(kid)`（内核能力），失败原因由内核返回（如「本轮还在跑」）。

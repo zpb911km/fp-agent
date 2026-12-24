@@ -5,7 +5,7 @@
 
 [![PyPI](https://img.shields.io/pypi/v/fp-core)](https://pypi.org/project/fp-core/)
 [![Python](https://img.shields.io/pypi/pyversions/fp-core)](https://pypi.org/project/fp-core/)
-[![License](https://img.shields.io/pypi/l/fp-core)](../../LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-yellow.svg)](../../LICENSE)
 
 > 提供 Agent 主干、生命周期钩子、LLM 通信、会话管理、工具/插件注册等基础能力；想**使用** Agent 请装 [`fp-agent`](https://pypi.org/project/fp-agent/)，要扩展行为才需要本包。
 
@@ -145,4 +145,4 @@ fp_core/
 
 ## License
 
-MIT —— 见仓库根 [LICENSE](../../LICENSE)。
+MITNC-1.0 —— 见仓库根 [LICENSE](../../LICENSE)。

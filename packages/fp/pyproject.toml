@@ -8,7 +8,7 @@ dynamic = ["version"]
 description = "FP - 基于生命周期钩子的插件化 Agent 框架"
 readme = "README.md"
 requires-python = ">=3.11"
-license = "MIT"
+license = "LicenseRef-MITNC-1.0"
 authors = [{name = "zpb"}]
 keywords = ["agent", "llm", "lifecycle", "plugin", "ai"]
 classifiers = [
