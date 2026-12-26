@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import time
 import uuid
@@ -56,6 +57,10 @@ class InjectFn(Protocol):
 # 契约协商消息的 topic（信封里的载荷分类）
 CONTRACT_TOPIC = "contract"
 CONTRACT_PROFILE = "fp-contract"
+
+# 已读回执的 topic：接听方 ``answer()`` 时自动回的一条轻消息（反射 #42）。
+# 「发出去了」与「被接听了」是两件事——回执把后者变成发件方可见的事实。
+RECEIPT_TOPIC = "receipt"
 
 # 语义消息默认存活期（秒）：过期即丢弃——收到但不处理（§5 离线/重复）。
 # 与「留话」语义配套：留话有保鲜期，太久了就不再打扰收件人。
@@ -356,6 +361,23 @@ class PeerService:
             if status != "external" and untrusted and topic not in self._allowed_untrusted_topics:
                 self._reject("untrusted_topic", from_=env.from_, topic=topic, status=status)
                 continue
+            if topic == RECEIPT_TOPIC:
+                # 已读回执（反射 #42）：接听方 answer() 时自动回的一条轻消息。
+                # 不响铃、不进 PendingCall——只做两件事：
+                #   ① 记 _inbound_at：发件方的 require 账由此清掉（「真的被接听」，
+                #      而不是「对方说过话」）；
+                #   ② 注入一条轻提示：让发件方看见送达时延（忙时消费有多慢）。
+                # 只采信可归属的回执：伪造回执能骗清 require 账。
+                if untrusted:
+                    self._reject("receipt_untrusted", from_=env.from_, status=status)
+                    continue
+                self._inbound_at[env.from_] = time.time()
+                self._inject(
+                    "peer_receipt",
+                    env.payload.body or f"peer:{env.from_} 已接听你的信",
+                    wake=True,
+                )
+                continue  # 不是来电：不计入 poll() 的新来电数
             if self._budget.pending_full(len(self._calls)):
                 self._reject("pending_full", from_=env.from_, pending=len(self._calls))
                 continue
@@ -478,6 +500,15 @@ class PeerService:
             self._calls.pop(call.id, None)
         rest = len(self._calls)
         tail = f"\n（还有 {rest} 通未接来电）" if rest else ""
+        # 已读回执（反射 #42）：「发出去了」与「被接听了」是两件事。回执把后者告诉
+        # 发件方——否则它只能猜「是不是躺在死信箱里」。回执发不出去不影响接听本身。
+        with contextlib.suppress(Exception):
+            waited = max(0, int(time.time() - call.sent_at))
+            self.send(
+                call.from_,
+                f"peer:{self.name} 已接听你 {waited}s 前发的信（主题={call.topic}，call={call.id[:8]}）",
+                topic=RECEIPT_TOPIC,
+            )
         report = contract_report(call.body, degraded=call.degraded)
         if call.trust is ContentTrust.TRUSTED_PEER and call.status != "external":
             origin = f"对等实例·已签名（{call.status}）"
