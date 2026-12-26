@@ -186,5 +186,32 @@ def test_brief_heartbeat_age_formats():
     assert "hb=1h1m" in dz.neighbor_brief(hours, now)
 
 
+def test_brief_shows_main_loop_activity_age():
+    """act= 主循环活性年龄，与心跳分开：hb 新而 act 老 = 收信活着、主循环可疑（反射 #43）。"""
+    now = 10_000.0
+    zombie = dz.NeighborCard(name="Z", heartbeat=now - 1.0, last_active=now - 600.0)
+    brief = dz.neighbor_brief(zombie, now)
+    assert "hb=1s" in brief and "act=10m" in brief
+    # 升级前发布的旧卡（last_active 缺省 0）不显示 act=
+    old = dz.NeighborCard(name="O", heartbeat=now - 1.0)
+    assert "act=" not in dz.neighbor_brief(old, now)
+
+
+def test_refresh_heartbeat_does_not_touch_last_active():
+    """心跳刷新（后台协程驱动）≠ 主循环活性：refresh_heartbeat 不得改写 last_active。"""
+    from fp_core.plugins.zeta.discovery import refresh_heartbeat
+
+    card = dz.NeighborCard(name="A", heartbeat=1.0, last_active=2.0)
+    refresh_heartbeat(card)
+    assert card.last_active == 2.0
+    assert card.card_hash == card.compute_hash()  # 哈希仍自洽（含 last_active）
+
+
+def test_last_active_roundtrip():
+    card = dz.NeighborCard(name="A", last_active=123.5)
+    assert dz.NeighborCard.from_dict(card.to_dict()).last_active == 123.5
+    assert dz.NeighborCard.from_dict({"name": "old"}).last_active == 0.0  # 旧卡兼容
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))

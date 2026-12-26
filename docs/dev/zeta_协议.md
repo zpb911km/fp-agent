@@ -322,7 +322,9 @@ class NeighborCard:
     capabilities: Capabilities    # 见下
     roles: list[str]              # 自我声明立场（非指派）："backend", "frontend", "verifier"
     trust: TrustLevel             # TRUSTED_PEER | KNOWN | STRANGER（见 §3.2）
-    heartbeat: float              # unix ts；offline_threshold = 3× 心跳周期
+    heartbeat: float              # unix ts；offline_threshold = 3× 心跳周期（后台收信协程驱动）
+    last_active: float            # 主循环活性（≠ heartbeat）：LLM 返回/工具回环/轮边界才刷新；
+                                  # hb 新而 last_active 老 = 收信活着、主循环可疑（peer_list 里显示为 act=）
     card_hash: str
     sig: str | None               # 卡签名（STRANGER 互访强制）
     issued_at: float              # 过期卡自动失效（防 stale 记录）

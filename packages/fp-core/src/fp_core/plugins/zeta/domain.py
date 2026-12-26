@@ -190,6 +190,10 @@ class NeighborCard:
     trust: TrustLevel = TrustLevel.STRANGER
     identity: dict[str, str] | None = None  # 公钥三元组 {alg, kid, pub}（见 identity.py；只发公钥）
     heartbeat: float = 0.0
+    # 主循环活性（≠ 心跳）：只有「主循环真的推进了」（输入到达 / LLM 返回 / 工具回环 / 轮结束）
+    # 才刷新。心跳由后台收信协程驱动——主循环死挂时心跳照旧新鲜（反射 #43 实测）：
+    # 所以判「对方是否还活着干活」看 last_active，不看 heartbeat。
+    last_active: float = 0.0
     issued_at: float = 0.0
     card_hash: str = ""
     sig: str | None = None
@@ -214,6 +218,7 @@ class NeighborCard:
             "trust": self.trust.value,
             "identity": dict(self.identity) if self.identity else None,
             "heartbeat": self.heartbeat,
+            "last_active": self.last_active,
             "issued_at": self.issued_at,
             "card_hash": self.card_hash,
             "sig": self.sig,
@@ -247,6 +252,7 @@ class NeighborCard:
             if isinstance(d.get("identity"), dict)
             else None,
             heartbeat=float(d.get("heartbeat") or 0.0),
+            last_active=float(d.get("last_active") or 0.0),
             issued_at=float(d.get("issued_at") or 0.0),
             card_hash=str(d.get("card_hash") or ""),
             sig=d.get("sig"),
@@ -570,9 +576,13 @@ def neighbor_brief(card: NeighborCard, now: float | None = None) -> str:
 
     带心跳年龄 ``hb``：邻居状态时变，年龄让 LLM 一眼看出结果的新鲜度，
     抑制「拿上下文里旧结果当缓存」的行为。
+    ``act`` 是**主循环活性**年龄（≠ 心跳）：心跳由后台收信协程驱动，主循环
+    死挂时它照样新鲜；act 只在主循环真正推进时刷新——act 老而 hb 新 = 收信
+    线程活着但主循环没在干活（§活性盲区）。
     """
     t = time.time() if now is None else now
     age = _fmt_age(t - card.heartbeat) if card.heartbeat else "?"
+    act = f"  act={_fmt_age(t - card.last_active)}" if card.last_active else ""
     tags = ",".join(card.tags) or "-"
     cur = f" 当前={card.current_task}" if card.current_task else ""
     # 外部异构对端：识别必须对 LLM 可见（否则「能跟非 FP 说话」等于没说）。
@@ -584,5 +594,5 @@ def neighbor_brief(card: NeighborCard, now: float | None = None) -> str:
     return (
         f"【邻居】peer:{card.name} 上线\n"
         f"  ws={card.workspace or card.cwd or '-'}  business={card.business or '-'}\n"
-        f"  tags=[{tags}]  status={card.status.value}  hb={age}{cur}{extern}"
+        f"  tags=[{tags}]  status={card.status.value}  hb={age}{act}{cur}{extern}"
     )

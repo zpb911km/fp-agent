@@ -373,6 +373,7 @@ def build_card(
         roles=list(roles or []),
         identity=dict(identity) if identity else None,
         heartbeat=now,
+        last_active=now,
         issued_at=now,
     )
     card.card_hash = card.compute_hash()

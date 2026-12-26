@@ -75,7 +75,9 @@ PEER_LIST_TOOL: dict[str, Any] = {
     "function": {
         "name": "peer_list",
         "description": (
-            "列出**当前**在线邻居实例的名片（cwd/business/tags/status/心跳年龄/current_task）。"
+            "列出**当前**在线邻居实例的名片（cwd/business/tags/status/心跳年龄/最近活跃年龄/current_task）。"
+            "hb=心跳年龄（收信协程活着）；act=主循环最近推进距今（LLM 返回/工具回环/轮边界）——"
+            "hb 新而 act 老 = 收信线程活着但主循环可能死挂，别把消息发进死信箱。"
             "邻居状态随时间变化——每次需要寻址或联系前请**重新调用**，不要凭上下文里的旧结果作答。"
         ),
         "parameters": {"type": "object", "properties": {}},
@@ -226,6 +228,11 @@ class ZetaPlugin(Plugin):
         # 忙/闲状态发布：只在两个边界翻转，不侵入工具执行
         lifecycle.register(LifecycleHook.ON_INPUT, self._hook_busy, priority=60, name="zeta_busy")
         lifecycle.register(LifecycleHook.ON_TURN_END, self._hook_idle, priority=60, name="zeta_idle")
+        # 主循环活性（名片 last_active）：轮边界不够——一个长轮里 LLM 返回/工具回环
+        # 也是「主循环在推进」的证据。心跳由后台收信协程刷新，不承担这个语义。
+        lifecycle.register(LifecycleHook.ON_AFTER_LLM_CALL, self._hook_active, priority=60, name="zeta_active_llm")
+        lifecycle.register(LifecycleHook.ON_TOOL_RESULT, self._hook_active, priority=60, name="zeta_active_tool")
+        lifecycle.register(LifecycleHook.ON_TOOL_ERROR, self._hook_active, priority=60, name="zeta_active_tool_err")
 
     def on_unregister(self):
         self._unregister_tools()
@@ -292,12 +299,29 @@ class ZetaPlugin(Plugin):
             return PeerStatus.AWAY  # 显式 away（用户离开）不被忙闲覆盖
         return PeerStatus.BUSY if self._busy else PeerStatus.IDLE
 
+    def _touch_active(self) -> None:
+        """主循环推进点：刷新名片的主循环活性时间。
+
+        与 ``refresh_heartbeat`` 分工：心跳证明**收信协程**活着（后台定时器驱动），
+        ``last_active`` 证明**主循环**在推进（输入到达 / LLM 返回 / 工具回环 / 轮结束）。
+        主循环死挂而收信协程仍活时，hb 新鲜但 act 越来越老——邻居据此分辨
+        「忙」与「死」（见 reflection #43 的活性盲区）。
+        """
+        if self._card is not None:
+            self._card.last_active = time.time()
+
     async def _hook_busy(self, ctx: HookContext, **kwargs: Any) -> HookContext:
         self._busy = True
+        self._touch_active()
         return ctx
 
     async def _hook_idle(self, ctx: HookContext, **kwargs: Any) -> HookContext:
         self._busy = False
+        self._touch_active()
+        return ctx
+
+    async def _hook_active(self, ctx: HookContext, **kwargs: Any) -> HookContext:
+        self._touch_active()
         return ctx
 
     def _stop(self) -> None:

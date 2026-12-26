@@ -186,3 +186,27 @@ def test_same_workspace_different_sid_coexist(monkeypatch, tmp_path):
     asyncio.run(_run())
 
     assert not any("不可用" in s for s in ctx_b.data["system_prompt_append"])
+
+
+def test_activity_hooks_touch_last_active(monkeypatch, tmp_path):
+    """主循环活性探针：推进钩子刷新 last_active（反射 #43）；心跳刷新不动它。"""
+    monkeypatch.delenv("FP_ZETA_DISABLE", raising=False)
+    monkeypatch.setenv("FP_ZETA_PEERS_DIR", str(tmp_path / "peers"))
+    monkeypatch.setenv("FP_ZETA_STATE_DIR", str(tmp_path / "zeta_state"))
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    monkeypatch.chdir(ws)
+
+    p = ZetaPlugin()
+
+    async def _run():
+        await p._on_init(FakeCtx(), tool_registry=FakeRegistry(), state=FakeState("s_act"))
+        assert p._card is not None
+        for hook in (p._hook_active, p._hook_busy, p._hook_idle):
+            p._card.last_active = 0.0
+            await hook(FakeCtx())
+            assert p._card.last_active > 0.0, hook.__name__
+        p._stop()
+        await asyncio.sleep(0)
+
+    asyncio.run(_run())
