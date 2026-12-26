@@ -18,21 +18,29 @@
 <link rel="stylesheet" href="/static/css/spinner.css?_t=1">
 <link rel="stylesheet" href="/static/css/overrides.css?_t=1">
 
+<!-- 渲染库一律本地自托管（static/vendor/，见 vendor/README.md）。
+     为什么不再挂 CDN：这些 <script defer> 会**阻塞 DOMContentLoaded**，而模块脚本
+     （type=module 天然 defer）要等 DCL 才执行 —— 境外 CDN 一慢，整个前端就卡在
+     登录遮罩后面。2026-12-27 实测：mermaid 3.5MB 从 jsdelivr 拉到 58.4s，DCL 58.6s，
+     e2e 的 page.goto(15s) 87 个用例逐个超时（全套 >20min 且几乎全红）。
+     mermaid 体积占 4MB 中的 3.5MB 且只在有图时才需要 → 改按需懒加载，
+     见 js/components/mermaid.js（无图不下载，离线静默降级为代码块）。 -->
 <!-- Markdown 渲染 -->
-<script src="https://cdn.jsdelivr.net/npm/marked@15.0.6/marked.min.js" defer></script>
+<script src="/static/vendor/marked.min.js" defer></script>
 <!-- DOMPurify HTML 清洗（防 XSS） -->
-<script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.4/dist/purify.min.js" defer></script>
-<!-- Mermaid 图渲染（任务图 /task view） -->
-<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js" defer></script>
+<script src="/static/vendor/purify.min.js" defer></script>
 <!-- KaTeX 公式渲染 -->
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.css">
-<script src="https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.js" defer></script>
-<script src="https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/contrib/auto-render.min.js" defer></script>
+<link rel="stylesheet" href="/static/vendor/katex.min.css">
+<script src="/static/vendor/katex.min.js" defer></script>
+<script src="/static/vendor/auto-render.min.js" defer></script>
 
+<!-- 网页字体：异步加载，**绝不阻塞首屏**。字体是装饰不是功能——境外字体 CSS
+     同样会拖住 DCL（e2e 里一直靠 --host-resolver-rules 钉死才跑得动，真实用户没这兜底）。
+     media=print + onload 切回 all 是标准的非阻塞样式表加载法；加载失败就回落系统字体栈。 -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 
 </head>
 <body class="crt-flicker">

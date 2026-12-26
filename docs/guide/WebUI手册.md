@@ -1129,11 +1129,30 @@ uvicorn.run(app, host='0.0.0.0', port=8765, reload=True)
 
 前端使用**纯 HTML + CSS + Vanilla JavaScript**，无构建工具、无框架依赖。
 
-外部 CDN 依赖：
-- `marked.js`（Markdown 渲染）
-- `KaTeX`（公式渲染）
+**渲染库一律本地自托管，首屏不依赖任何境外 CDN**（2026-12-27 起）：
 
-所有业务逻辑在 `index.html` 的 `<script>` 标签中。
+| 库 | 位置 | 加载方式 |
+| --- | --- | --- |
+| marked 15.0.6（Markdown） | `static/vendor/marked.min.js` | `index.html` `<script defer>` |
+| DOMPurify 3.2.4（XSS 清洗） | `static/vendor/purify.min.js` | 同上 |
+| KaTeX 0.16.21 + auto-render + 字体 | `static/vendor/katex.min.{js,css}` / `fonts/` | 同上 |
+| mermaid 11.12.1（任务图 / ```mermaid） | `static/vendor/mermaid.min.js` | **按需懒加载**，见下 |
+
+为什么不能挂 CDN：`<script defer src="https://…">` 会**阻塞 `DOMContentLoaded`**，
+而业务代码是 `type=module`（天然 defer）——module 要等 DCL 才执行。CDN 一慢，
+整个前端就卡在登录遮罩后面（不是"图渲染慢"，是页面根本起不来）。当天实测 jsdelivr
+拉 mermaid 150s 只下到 188KB，DCL 58.6s，e2e 的 `page.goto(15s)` 逐个超时。
+版本清单、换源与更新方法、第三方许可证见 `static/vendor/README.md` 与
+`static/vendor/licenses/`；回归护栏是 `tests/test_static_first_paint.py`（纯静态，毫秒级）。
+
+**mermaid 懒加载**：它 2.7MB，占渲染库总体积八成，而只有页面真出现图时才需要。
+`js/components/mermaid.js` 观察 DOM，出现 `.mermaid` 节点才注入 `<script>`（并发去重）；
+**取不到就静默降级为代码块**，不影响其余渲染——离线/内网用户照常能用。
+
+网页字体（Google Fonts）仍是外链，但用 `media="print"` + `onload` 切回 `all` 的
+**非阻塞**装载法；失败只是回落系统字体栈。
+
+所有业务逻辑在 `static/js/` 的 ES 模块中，由 `index.html` 引入。
 
 ### 10.4 调试
 

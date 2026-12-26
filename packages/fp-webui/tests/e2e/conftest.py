@@ -339,8 +339,11 @@ def server():
 # 用例里有 5 处自己 `browser.new_context()`（触屏/移动端视口），逐处加必漏。
 # 安全性：没有任何用例断言字体（`grep font-family tests/e2e` 为空），断掉的后果只是
 # 回落到字体栈里的系统字体，布局断言（bounding_box/尺寸）不受影响。
-# 只钉字体域名，jsdelivr 那几条（marked/dompurify/mermaid/katex）照常走网络——它们是
-# 功能依赖，有些用例要真渲染 markdown。 */
+# 2026-12-27 起渲染库已**本地自托管**（static/vendor/），不再有 jsdelivr 请求——
+# 上面那四条 CDN script 正是全量套件 >18min 且 e2e 全红的根因（详见
+# tests/test_static_first_paint.py 文件头）。字体域名这条钉子留着：字体仍是外链
+# （非阻塞 media=print），钉掉可让回落立刻发生、不受本机到 Google 的 RTT 抖动影响。
+# 用例里没有任何字体断言，回落不影响布局判据。 */
 _LAUNCH_ARGS = [
     "--host-resolver-rules=MAP fonts.googleapis.com 127.0.0.1:1, MAP fonts.gstatic.com 127.0.0.1:1",
 ]

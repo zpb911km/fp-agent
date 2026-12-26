@@ -335,7 +335,9 @@ echo "你是谁" | fp                   # 测试系统提示词
   `check_docs_sync.py` 与 `--audit`，防止 `git commit --no-verify` 绕过钩子。
 - **游离文档警告**：每次运行都会全仓扫描 `*.md`，凡「不在 `docs/` 树、
   也不是登记过的生成物、又不在白名单（GitHub 模板 / SECURITY /
-  CODE_OF_CONDUCT / 提示词资产 / `.fp` 记忆）」的散落 Markdown 会被列出
+  CODE_OF_CONDUCT / 提示词资产 / `.fp` 记忆 / **第三方资产元数据**
+  `fp-webui/.../static/vendor/`——那份 README 描述的是同目录的发行版拷贝与许可证，
+  随资产走才有意义，产品行为仍写在 `docs/guide/WebUI手册.md`）」的散落 Markdown 会被列出
   （仅警告，不阻断）。处置：归档进 `docs/`、登记进 `SYNC_PAIRS` 或白名单，
   确认是过程产物则删除——避免文档脱离统一管理。
 - **手动主动触发**：`python scripts/check_docs_sync.py --since HEAD~N`

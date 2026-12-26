@@ -163,6 +163,8 @@ DOC_RULES: list[tuple[str, list[str], list[str]]] = [
     ("packages/fp-webui/src/fp_webui/static/*.js", ["docs/guide/WebUI手册.md"], []),
     ("packages/fp-webui/src/fp_webui/static/*.css", ["docs/guide/WebUI手册.md"], []),
     ("packages/fp-webui/src/fp_webui/static/*.html", ["docs/guide/WebUI手册.md"], []),
+    # 自托管的第三方渲染库（换版本/新增库 → 手册的加载方式表 + vendor/README 清单与许可证）
+    ("packages/fp-webui/src/fp_webui/static/vendor/*", ["docs/guide/WebUI手册.md"], []),
     # 开发/脚本工具
     ("scripts/*.py", ["docs/CONTRIBUTING.md"], []),
     # 包内开发脚本（如 fp-webui 前端依赖图生成）
@@ -236,6 +238,9 @@ _STRAY_WHITELIST_PREFIXES = (
     ".fp/",
     ".github/",
     "packages/fp-core/src/fp_core/prompts/",
+    # 第三方发行版旁的资产元数据（来源/版本/换源方法/许可证归属）——它描述的是
+    # 同目录那堆二进制与压缩包，随资产走才有意义；产品行为在 docs/guide/WebUI手册.md。
+    "packages/fp-webui/src/fp_webui/static/vendor/",
 )
 
 # 文档文件判定（见 _is_doc）：所有 Markdown 都算文档——变更它不构成「代码变更」。
