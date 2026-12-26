@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from fp_core.core.content_text import plain_text
 from fp_core.core.state import State
 from fp_core.logger import get_logger
 
@@ -45,7 +46,7 @@ def _format_for_summary(messages: list[dict[str, Any]]) -> str:
             label = "Assistant"
         else:
             label = "Tool"
-        content = (m.get("content") or "")[:300]
+        content = plain_text(m.get("content"))[:300]
         parts.append(f"[{label}]: {content}")
     return "\n\n".join(parts)
 

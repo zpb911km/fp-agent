@@ -248,6 +248,29 @@ class TestDegenerate:
         assert new[1] == {"role": "assistant", "content": "A开始\nA完成"}, "调用点壳剥掉但 content 并入叙事"
         assert changed == 2, "1 条 tool 丢弃 + 1 条调用点剥壳"
 
+    def test_multimodal_parts_content_does_not_crash(self):
+        """content 是 parts 列表（多模态：text + image_url）时 degenerate 不得崩；图折成 [图] 占位"""
+        parts = [
+            {"type": "text", "text": "user 侧带图"},
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AAAA"}},
+        ]
+        tool_parts = [
+            {"type": "text", "text": "截图 1568x937"},
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,BBBB"}},
+        ]
+        messages: list[Message] = [
+            {"role": "user", "content": parts},
+            _msg("assistant", "", tool_calls=_tc("s1")),
+            {"role": "tool", "content": tool_parts, "tool_call_id": "t1"},
+            _msg("assistant", "看到了"),
+        ]
+        ok, desc, _changed, new = degenerate(messages, [(0, 3)])
+        assert ok, desc
+        assert new is not None
+        assert [m["role"] for m in new] == ["user", "assistant"]
+        assert new[0]["content"] == "user 侧带图\n[图]"
+        assert new[1]["content"] == "看到了", "tool 的图 part 随 tool 消息一起丢弃"
+
     def test_injected_is_discarded(self):
         """契约 2：⁂[kind] 虽是 user 角色，属工具异步输出 → 丢弃，不并进第一条 user"""
         messages: list[Message] = [

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from typing import Any, cast
 
+from fp_core.core.content_text import plain_text
 from fp_core.core.lifecycle import HookContext, LifecycleHook, LifecycleManager
 from fp_core.plugins.base.plugin import Plugin, PluginConfig
 from fp_core.taskmap.render import summary
@@ -124,7 +125,7 @@ class TaskSystemPlugin(Plugin):
         if not modified:
             return ctx
         last: dict[str, Any] = modified[-1]
-        last_content: str | None = last.get("content")
+        last_content: Any = last.get("content")
         if not last_content:  # 纯 tool_calls 的 assistant 消息(content 为空)
             return ctx
         # 幂等：同一条末条消息不叠第二份 hint。
@@ -133,10 +134,14 @@ class TaskSystemPlugin(Plugin):
         # 无新消息落地、末条未换，下一次钩子又对着它。
         # 判据用稳定前缀而非 hint 全文——正文每轮都变（▶#1 n0 → n1）。
         # 正常每轮末条都会换（工具结果/新消息落地），故不影响「持续提醒」。
-        if "\n\n[task] " in last_content:
+        # 多模态消息的 content 是 parts 列表：比较/追加都得先归一化（否则 list + str 崩）。
+        if "\n\n[task] " in plain_text(last_content):
             return ctx
         modified[-1] = dict(last)
-        modified[-1]["content"] = last_content + f"\n\n{hint}"
+        if isinstance(last_content, list):
+            modified[-1]["content"] = [*last_content, {"type": "text", "text": f"\n\n{hint}"}]
+        else:
+            modified[-1]["content"] = last_content + f"\n\n{hint}"
         ctx.data["modified_messages"] = modified
         return ctx
 

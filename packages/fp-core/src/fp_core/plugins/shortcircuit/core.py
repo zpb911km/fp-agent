@@ -42,9 +42,11 @@ import re
 from collections.abc import Awaitable, Callable
 from typing import Any, Literal, TypedDict
 
+from fp_core.core.content_text import plain_text
 from fp_core.core.jobs import is_injected
 
 Message = dict[str, Any]
+
 
 # 语境：两层语义唯一差异的来源（见模块文档「两个语境」）
 #   "tool"    — agent loop 进行中调用本工具：存在「当前块」，需保护进行中的结构
@@ -124,8 +126,8 @@ def scan_components(messages: list[Message]) -> list[Component]:
             "user_idx": user_idx,
             "terminal_idx": terminal_idx,
             "message_count": msg_count,
-            "user_preview": messages[user_idx].get("content", "")[:120],
-            "assistant_preview": terminal_msg.get("content", "")[:120],
+            "user_preview": plain_text(messages[user_idx].get("content"))[:120],
+            "assistant_preview": plain_text(terminal_msg.get("content"))[:120],
             "compressible": msg_count > 2,
             "complete": complete,
             "degenerable": degenerable,
@@ -187,7 +189,7 @@ def degenerate(
             ai_parts: list[str] = []
             for m in messages[user_idx : eff_terminal + 1]:
                 role = m["role"]
-                content = (m.get("content") or "").strip()
+                content = plain_text(m.get("content")).strip()
 
                 if role == "tool":
                     total_changed += 1
@@ -222,7 +224,7 @@ def degenerate(
 
             if keep_tail:
                 first = keep_tail[0]
-                original = (first.get("content") or "").strip()
+                original = plain_text(first.get("content")).strip()
                 if merged and original:
                     first["content"] = f"{merged}\n{original}"
                 elif merged:
@@ -297,7 +299,7 @@ async def shortcircuit(
                 else:
                     role_label = "AI" if m["role"] == "assistant" else "工具"
                 tc = " [调用工具]" if m.get("tool_calls") else ""
-                content = (m.get("content") or "")[:500]
+                content = plain_text(m.get("content"))[:500]
                 context_parts.append(f"[{role_label}]{tc}: {content}")
             context_text = "\n\n".join(context_parts)
 

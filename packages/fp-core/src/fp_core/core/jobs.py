@@ -144,9 +144,12 @@ def persist_job(job: Job) -> None:
 INJECT_MARK = "⁂["
 
 
-def is_injected(content: str | None) -> bool:
-    """内容是否为非人类注入消息（以 ``⁂[`` 开头 —— 身份协议标头）。"""
-    return bool(content) and content.startswith(INJECT_MARK)
+def is_injected(content: Any) -> bool:
+    """内容是否为非人类注入消息（以 ``⁂[`` 开头 —— 身份协议标头）。
+
+    content 可能是 parts 列表（多模态），非 str 一律判否。
+    """
+    return isinstance(content, str) and content.startswith(INJECT_MARK)
 
 
 def inject_event(kind: str, content: str, *, wake: bool = False, human: bool = False) -> None:

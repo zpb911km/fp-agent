@@ -420,6 +420,29 @@ class TestPlugin(unittest.IsolatedAsyncioTestCase):
         ctx = await lc.emit(LifecycleHook.ON_BEFORE_LLM_CALL, messages=[{"role": "system", "content": "S"}], tools=[])
         assert ctx.data.get("modified_messages") is None
 
+    async def test_before_llm_call_hint_multimodal_parts(self):
+        """末条 content 是 parts 列表（多模态 tool 结果/用户带图）时：追加 text part 而非 list+str 崩"""
+        lc = LifecycleManager()
+        p = TaskSystemPlugin()
+        p.on_register(lc)
+        await lc.emit(LifecycleHook.ON_INIT, tool_registry=None)
+        TaskMapStore().create("演示")
+        parts = [
+            {"type": "text", "text": "截图 1568x937"},
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AAAA"}},
+        ]
+        msgs = [{"role": "system", "content": "S"}, {"role": "tool", "content": parts, "tool_call_id": "t1"}]
+        ctx = await lc.emit(LifecycleHook.ON_BEFORE_LLM_CALL, messages=msgs, tools=[])
+        mod = ctx.data.get("modified_messages")
+        assert mod is not None, "未注入 [task] hint"
+        new_content = mod[-1]["content"]
+        assert isinstance(new_content, list), "parts 列表应保持结构"
+        assert new_content[:2] == parts, "原有 parts 不得被改写"
+        assert new_content[-1]["type"] == "text" and "[task] ▶#1 todo:" in new_content[-1]["text"]
+        # 幂等：同一条末条消息第二次钩子不得再叠
+        ctx2 = await lc.emit(LifecycleHook.ON_BEFORE_LLM_CALL, messages=mod, tools=[])
+        assert ctx2.data.get("modified_messages") is None, "同一末条消息被重复改写"
+
 
 if __name__ == "__main__":
     unittest.main()

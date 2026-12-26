@@ -191,6 +191,10 @@ class ConversationState:
             return None
         msg = self._messages[-1]
         existing = msg.get("content") or ""
+        if isinstance(existing, list):
+            # 多模态 tool 结果（parts 列表）：追加一个 text part，别被 f-string 展成 repr
+            msg["content"] = [*existing, {"type": "text", "text": text}]
+            return msg
         msg["content"] = f"{existing}\n\n{text}" if existing else text
         return msg
 
