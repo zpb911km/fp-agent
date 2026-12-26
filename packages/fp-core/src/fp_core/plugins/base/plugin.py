@@ -125,13 +125,22 @@ class PluginRegistry:
       name.py             ✅ 加载（有效插件）
       name.py.disabled    ❌ 跳过（停用标记）
       _name.py            ❌ 跳过（内部模块）
+      test_*.py           ❌ 跳过（验证脚本，**不执行**）
+      conftest.py         ❌ 跳过（pytest 夹具）
 
     钩子清理：
       卸载插件时自动移除其注册的所有生命周期钩子，
       通过 _TrackingLifecycle 追踪每个插件的注册记录。
     """
 
-    SKIP_FILES = {"base.py", "setup.py"}
+    SKIP_FILES = {"base.py", "setup.py", "conftest.py"}
+    # 前缀跳过：扫描是 exec_module（**执行**模块顶层），不是静态检查。
+    # 插件目录里放验证脚本是常见习惯，而脚本顶层常有 os.environ 注入 /
+    # sys.path 改写 / 立即跑断言——被扫描执行就等于在活进程里放副作用。
+    # 实证（2026-12-26）：private/plugins/test_python_guard.py 顶层
+    # `os.environ["XDG_DATA_HOME"] = mkdtemp(...)` 被 scan 执行，整个进程的
+    # 数据目录被劫持到 /tmp（reflection 变空库、journal/token 写进临时目录）。
+    SKIP_PREFIXES = ("test_",)
 
     def __init__(self, lifecycle: LifecycleManager, plugin_dir: str | None = None):
         self._lifecycle = lifecycle
@@ -200,6 +209,8 @@ class PluginRegistry:
                 continue
             if fname in self.SKIP_FILES:
                 continue
+            if fname.startswith(self.SKIP_PREFIXES):
+                continue  # 验证脚本不是插件：绝不 exec（顶层副作用会污染活进程）
 
             # ── 动态导入 ──────────────────────────
             module = self._import_module(entry.path)

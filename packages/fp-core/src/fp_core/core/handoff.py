@@ -53,6 +53,61 @@ if TYPE_CHECKING:
 HANDOFF_TTL = 900
 
 
+# 决定「数据/配置落哪儿」的进程级环境变量：reload 是 exec 重启，新进程会
+# 重新 import 并按这些值重算模块常量（如 SESSIONS_DIR / _FP_DATA_DIR）。
+# 若它们在运行期被改写（插件扫描执行了验证脚本顶层的 mkdtemp 注入就是实例），
+# 污染会随 dict(os.environ) 一路继承下去——重启也治不好，必须先断源再复位。
+_PATH_ENV_KEYS = (
+    "XDG_DATA_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_STATE_HOME",
+    "FP_DATA_DIR",
+)
+
+
+def read_launch_env() -> dict[str, str] | None:
+    """进程**启动那一刻**的环境（Linux ``/proc/self/environ``），拿不到返回 None。
+
+    与 ``os.environ`` 的区别正是本函数的价值：后者含运行期 putenv 的改写，
+    前者是 exec 时的原始快照，可用来判定「哪些键是被运行期污染的」。
+    """
+    try:
+        with open("/proc/self/environ", "rb") as f:
+            raw = f.read()
+    except OSError:
+        return None
+    out: dict[str, str] = {}
+    for item in raw.split(b"\0"):
+        if not item or b"=" not in item:
+            continue
+        k, v = item.split(b"=", 1)
+        out[k.decode("utf-8", "replace")] = v.decode("utf-8", "replace")
+    return out or None
+
+
+def sanitize_reexec_env(env: dict[str, str], baseline: dict[str, str] | None) -> tuple[dict[str, str], list[str]]:
+    """把路径类环境变量复位到启动值；返回 (新 env, 被复位的键)。
+
+    纯函数（不读 proc、不改 os.environ），便于离线验证。baseline 为 None
+    时原样返回——宁可保留现状，也不凭猜测删用户的真实配置。
+    """
+    if baseline is None:
+        return env, []
+    out = dict(env)
+    reverted: list[str] = []
+    for key in _PATH_ENV_KEYS:
+        cur, orig = out.get(key), baseline.get(key)
+        if cur == orig:
+            continue
+        if orig is None:
+            out.pop(key, None)
+        else:
+            out[key] = orig
+        reverted.append(key)
+    return out, reverted
+
+
 def handoff_path() -> str:
     """handoff 文件的规范路径（工具面/命令面与本模块共用）"""
     from fp_core.platform_utils import get_data_dir
@@ -201,7 +256,12 @@ async def perform_exec_reload(state: State, *, kind: str, tool_result_text: str 
     try:
         with open(hp, "w", encoding="utf-8") as f:
             json.dump({"sid": sid, "ts": time.time(), "frontend": frontend, "kind": kind}, f)
-        env = dict(os.environ)
+        env, reverted = sanitize_reexec_env(dict(os.environ), read_launch_env())
+        if reverted:
+            # 运行期污染不随重启继承：新进程按启动值重算数据目录。
+            from fp_core.logger import get_logger
+
+            get_logger().warning(f"reload: 路径类环境变量在运行期被改写，已复位到启动值: {', '.join(reverted)}")
         env["FP_RELOAD_HANDOFF"] = hp
         env["FP_RELOAD_SID"] = sid
         # 启动目录要**跟随会话**，而不是钉在首次启动那一刻：
