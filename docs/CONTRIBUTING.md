@@ -377,4 +377,33 @@ TUI 交互层 `fp_cli/tui*.py`、`keys_panel.py` 关联 `docs/dev/显示层.md`
 
 ---
 
+## 发版清单
+
+版本号**不写死在任何文件**：五包均 `dynamic = ["version"]` + `setuptools_scm`
+（`root = "../.."`、`local_scheme = "no-local-version"`），**打 tag 即全包生效**。
+推送 `[0-9]*` 标签触发 `.github/workflows/release.yml`，走 **OIDC Trusted Publishing**
+发 PyPI（无 token），并把根 `docs/` 注入 `src/fp/docs/` 随包分发。
+
+1. **CHANGELOG 归档**：`[Unreleased]` 改为 `## [x.y.z] — 日期`；
+   `python scripts/check_docs_sync.py --changelog` 召回归零（人工逐条核对，别照抄数字）。
+   许可证/使用条款变更必须显式成条。
+2. **全量测试绿**：`uv run pytest`（含 e2e）。
+3. **提交 → 打附注标签 → 推 dev 与 tag**：
+   `git tag -a x.y.z -m "…" && git push origin dev --tags`。
+4. **默认分支跟上**（易漏）：`git fetch . dev:main && git push origin main`。
+   GitHub 默认分支是 `main`；只推 dev 会让首页 README/LICENSE 停在旧版本，
+   而 PyPI 已是新版——**0.3.0 实际踩过：tag 与 PyPI 都到位，main 仍在 0.2.3**。
+5. **验收（两项都要，缺一不可）**：
+   - `gh run watch <release_run_id> --exit-status` 到 success；
+   - **干净环境装真包**：`uv venv /tmp/rel && uv pip install --python /tmp/rel/bin/python "fp-agent[all]==x.y.z"`
+     → `fp --version` 对版本、`fp docs --list` 验离线文档、
+     抽检随包资产（如 `fp_webui/static/vendor/` 及其 `licenses/`）。
+     本地 `dist/` 存在**不等于** PyPI 上的包可用。
+
+**CI 判读**：`macos-15` job 常因 runner 排队饥饿被 `cancelled`（免费额度并发受限）。
+判据是 `gh api …/actions/jobs/<id>` 的 **`steps` 为空** = 从未拿到 runner，
+**不是代码失败**；同一 commit 的 ubuntu/Windows 全绿即可放行，重跑或等 main 上的同 commit 复验。
+
+---
+
 **再次感谢你的贡献！🎉**
