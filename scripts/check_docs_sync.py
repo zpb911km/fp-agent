@@ -495,19 +495,81 @@ def _changelog_top_sections(repo: Path) -> str:
     return "\n".join(lines[:end])
 
 
-def _extract_changelog_keyword(subject: str) -> str | None:
-    """把 feat/fix 提交主语压成一个用于反查 changelog 的关键词（近似，不强求字面相等）。
+# 泛词：出现在几乎每个条目里，拿它反查等于「谁都命中」——会把真缺口静默判成已覆盖。
+_KW_STOP_CJK = frozenset({
+    "修复",
+    "增加",
+    "支持",
+    "优化",
+    "新增",
+    "实现",
+    "问题",
+    "功能",
+    "落地",
+    "不再",
+    "改为",
+    "补齐",
+    "统一",
+    "同步",
+    "若干",
+    "一些",
+    "多处",
+    "若干处",
+})
+_KW_STOP_IDENT = frozenset({
+    "fix",
+    "feat",
+    "core",
+    "webui",
+    "terminal",
+    "acp",
+    "cli",
+    "docs",
+    "scripts",
+    "tests",
+    "test",
+    "e2e",
+    "fp",
+})
 
-    规则：剥掉类型/scope/BREAKING，按常见分隔符取第一语义段，先取首个 CJK 连续段
-    （截 8 字防过短/过长），否则取首个标识符。找不到关键词的提交一律列候选让人类定夺。
+
+def _changelog_keywords(subject: str) -> list[str]:
+    """提交主语 → **一组**反查关键词（任一命中即视为 changelog 已覆盖）。
+
+    为什么不是「取首个语义段的第一个词」：实测那样取到的常是动词/量词
+    （「增加」「可为」「名片加」），判别性词其实在后半句或压根是标识符——
+    2026-12-27 发版对账时 7 条**已写进 changelog** 的提交全被误召回，
+    逐条查因均为此。召回是提醒，假阳性一多就会被当噪声无视，等于机制失效。
+
+    规则：剥类型/scope/BREAKING 后，在**整句**上取
+    ① 标识符（含 `_`/`.`，如 `last_active`/`host.emit`/`plain_text`）
+    ② CJK 连续段（≥2 字；命中判据见 _kw_hit 的 4 字滑窗）
+    两类都过泛词表。一个都取不到 → 返回空表，由调用方列候选让人类定夺。
     """
     s = re.sub(r"^[a-z]+(\([^)]*\))?!?:?\s*", "", subject)
-    s = re.split(r"——|—|-{2,}|[,，/:(（]", s)[0].strip()
-    m = re.search(r"([\u4e00-\u9fff]{2,})", s)
-    if m:
-        return m.group(1)[:16]
-    m = re.search(r"[A-Za-z_][A-Za-z0-9_]{2,}", s)
-    return m.group(0)[:20] if m else None
+    idents = [m.group(0)[:24] for m in re.finditer(r"[A-Za-z_][A-Za-z0-9_.]{2,}", s)]
+    cjk = [m.group(1)[:16] for m in re.finditer(r"([\u4e00-\u9fff]{2,})", s)]
+    out: list[str] = []
+    for k in idents + cjk:
+        if k.lower() in _KW_STOP_IDENT or k in _KW_STOP_CJK or k in out:
+            continue
+        if not k.isascii() and not _residual_cjk(k):
+            continue  # 整段由泛词拼成（「修复若干问题」）→ 无判别力
+        out.append(k)
+    return out
+
+
+def _residual_cjk(run: str) -> bool:
+    """剥掉泛词后是否还剩 ≥2 字的实词（「修复若干问题」→ 空，「活性探针」→ 原样）。"""
+    for w in sorted(_KW_STOP_CJK, key=len, reverse=True):
+        run = run.replace(w, "\x00")
+    return any(len(seg) >= 2 for seg in re.findall(r"[\u4e00-\u9fff]+", run))
+
+
+def _extract_changelog_keyword(subject: str) -> str | None:
+    """首个关键词（保留单值入口给旧调用方/诊断用；覆盖度判定走 _changelog_keywords）。"""
+    kws = _changelog_keywords(subject)
+    return kws[0] if kws else None
 
 
 def _kw_hit(keyword: str, low: str) -> bool:
@@ -545,8 +607,8 @@ def _changelog_coverage_missing(repo: Path) -> list[str]:
         h, _, subj = ln.partition("|")
         if not _CHANGELOG_WORTHY.match(subj):
             continue
-        kw = _extract_changelog_keyword(subj)
-        if not kw or not _kw_hit(kw, low):
+        kws = _changelog_keywords(subj)
+        if not kws or not any(_kw_hit(k, low) for k in kws):
             missing.append(f"{h}  {subj}")
     return missing
 
