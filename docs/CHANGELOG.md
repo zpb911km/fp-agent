@@ -3,7 +3,7 @@
 本项目遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/) 和 [Keep a Changelog](https://keepachangelog.com/) 规范。
 
 
-## [Unreleased]
+## [0.3.0] — 2026-12-27
 
 ### Added
 - **服务端工具接入：DeepSeek web search 由模型自主触发，四包显示层同步落地**（`core/llm_client.py`、`core/llm_service.py`、`core/agent.py`、`config.py`、`core/io.py` 新增 `server_tool_call`/`server_tool_result`、`fp-terminal/display.py` + `appearance/schema.py`、`fp_acp/server.py`、webui `wire.js`/`tools.js`/`messages.js`/`history.js`；新增 `tests/test_agent_server_tools.py`）: 搜索不再由我方 tool loop 代跑——Chat Completions 端点原生支持 `tools:[{type:deepseek_web_search}]`，模型自主决定搜不搜、结果内嵌在同一份响应里。解析层把 `server_tool_calls`/`annotations` **原样存 dict**（上游结构变动不炸解析层；其它 provider 无此字段=零影响），流式实测末 chunk 的 delta 整体下发、按 last-wins 累积。`_server_tool_decls()` 按 provider 注入声明（`LLM_PROVIDERS.<p>.server_tools`，**未声明则请求字节级不变**）——硅基流动对未知 type 直接 400，故注入必须硬隔离而非全量下发。主循环里服务端调用跳过本地执行器、不触发 `ON_TOOL_*` 生命周期。显示层四包同吃一份结构化事件：终端渲染搜索行 + 来源面板（`server_tool` 键进符号表，emoji 不硬编码）；ACP 映射为原生 `tool_call(kind=search)` + `tool_call_update(sources)`，由编辑器自己画卡片；webui 出服务端工具卡片 + live/history **共用**的引用面板，事件登记 32→34。
@@ -70,6 +70,19 @@
 
 - **「按了发送，看不见自己那条」：快照闸门提前到 `clearUI()` 之前，把「清空 → 请求」之间的实时帧也压住**（`features/history.js`、`core/snapgate.js`、`features/ws.js`、新增 `e2e/test_user_msg_visible_e2e.py`）: 用户原话「我按下发送，我看不见我发送的消息」。机制是重建窗口里的一个**静默的洞**：`history_changed`（上下文被重写——`/back`、`/sc`、命令改写、插件退化历史块…）到达时 turn 已收尾 → 前端 `clearUI()` **立刻**清空，而快照请求排在 **100ms 之后**；旧写法只在这段空窗**结束时**（`fetchLiveSnapshot` 请求前）才开闸，于是「清空之后、开闸之前」到达的帧（新发的 `user_message`、工具行、末批 chunk…）照常渲染进 DOM，等快照落地再 `clearUI()` 一次，连同它们已消费的 `seq` 一起被抹掉，去重器不会重放 → **永久不可见**（刷新才回来，故现场常被当成「偶发」）。两点值得记：①前端**不做**乐观渲染，气泡完全由后端那一帧驱动，所以「帧丢了」与「没发出去」在界面上长得一模一样，这条只能靠保护链路修、不能靠前端自画；②前一轮把重建路径收敛到快照，反而让这个洞更容易撞上（每次改写都重建）。现改为**开闸提前到 `clearUI()` 之前**，整段空窗都在保护内；同时把 `beginSnapGate()` 改成**幂等**（已在闸内直接返回、不清缓冲——「提前开闸」使开闸点与收场者不再一一对应，先开者负责保护，收场由最后落地的那次请求负责），并给闸门加 **20s 悬挂看门狗**（到点强制开闸补放，最坏顺序略乱，好过界面永久停更）。测试 `e2e/test_user_msg_visible_e2e.py` 4 例钉住不变量：空闲发送出气泡 / 忙时 ⏳ 排队气泡在末尾并就 `user_message` 就地转正 / 撞上整体重建后仍在 / **撞进空窗也不丢**；注入走 `__fp_frame`（与真实 WS 帧同一条 `onRaw` 链路，受闸门约束），**全程零 LLM 调用**。
 
+## [Unreleased]
+
+### Added
+
+- 
+
+### Changed
+
+- 
+
+### Fixed
+
+- 
 
 ## [0.2.3] — 2026-11-21
 
@@ -672,6 +685,7 @@
 
 | 版本 | 日期 | 摘要 |
 |------|------|------|
+| 0.3.0 | 2026-12-27 | addon 体系落地（ext 第四类资产 + webui 内化宿主 + host.emit 推送 + server 热重载 + 🧩 热开关） + 服务端工具接入（DeepSeek web search 模型自主触发，四包显示层同步） + 模型能力下沉内核（portal.run.set_model / model_changed） + 多模态 message.content parts 列表 + 单实例单轮闸门（修「回复完又继续回复」写坏会话） + WebUI 首屏去 CDN（vendor 自托管 + mermaid 懒加载，全量测试 >18min→300s） + zeta 已读回执与主循环活性探针 + 插件扫描不再 exec 验证脚本 / reload 环境复位 + **许可证 MIT → MITNC-1.0（Source-Available，非 OSI；排除 Anthropic 及其自动化管线，商业使用本身未被禁止——使用条款变更）** |
 | 0.2.3 | 2026-11-21 | ACP 编辑器接入补齐 v1 稳定面（会话级 MCP 隔离 / 上下文改写通知 / 会话淘汰 / resume+delete / locations.line / 思考流 / configOptions / usage） + cwd 下沉为会话属性（多会话并存）+ WebUI 前端 ESM 四层重写（零构建）+ 指认式报障（core/diag 诊断环 + 长按冻结落 filehub） + WebUI 文件收发枢纽 filehub/inbox·outbox + shortcircuit 参数压到 action+target（BREAKING）+ wait 形忙实等 / alarm / peer_send(require) 三态 + token 用量每轮落盘 + 空闲泵并入末条 tool（缓存前缀零损失） |
 | 0.2.2 | 2026-11-01 | 会话关键词索引与正文检索（`/resume` 按词筛选 + `-f` 正文搜索，`/find` 并入后删除）+ TUI 全键盘可达与可配置键位面板（ThinkCard 思考流）+ `ToolPlane` 工具面 API 与 `definition_filter` + WebUI Canvas 光环与思考栏流式修复 + 上下文改写后前端/消息区一致性对账 + LLM 超时与重试接线 |
 | 0.2.1 | 2026-10-12 | 记忆树系统 + Textual TUI 输入架构（多行输入/外观面板 Ctrl+T/工具折叠卡）+ Windows 移植硬门禁（#170）+ WebUI 消息全量 ws 事件化 + 首跑配置向导 + 记忆收编单一插件 |
