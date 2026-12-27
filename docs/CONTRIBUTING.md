@@ -400,9 +400,11 @@ TUI 交互层 `fp_cli/tui*.py`、`keys_panel.py` 关联 `docs/dev/显示层.md`
      抽检随包资产（如 `fp_webui/static/vendor/` 及其 `licenses/`）。
      本地 `dist/` 存在**不等于** PyPI 上的包可用。
 
-**CI 判读**：`macos-15` job 常因 runner 排队饥饿被 `cancelled`（免费额度并发受限）。
-判据是 `gh api …/actions/jobs/<id>` 的 **`steps` 为空** = 从未拿到 runner，
-**不是代码失败**；同一 commit 的 ubuntu/Windows 全绿即可放行，重跑或等 main 上的同 commit 复验。
+**CI 判读**：`macos-15` job 会因 runner 容量紧张被**平台**在排队 15min 后 `cancelled`
+（`timeout-minutes` 管不到排队段）。判据是 `gh api …/actions/jobs/<id>` 的
+**`steps` 为空** = 从未拿到 runner，**不是代码失败**；同一 commit 的 ubuntu/Windows 全绿即可放行，
+或 `gh run rerun <id> --failed` 重跑。为减少抢占，macOS job 只在 `main` 与版本 tag 上跑
+（见 [dev/测试.md](dev/测试.md)）——dev 推送不会触发它。
 
 ---
 
